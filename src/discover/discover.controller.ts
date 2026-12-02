@@ -9,36 +9,25 @@ import {
   Req,
 } from '@nestjs/common';
 import { Request } from 'express';
-import {
-  DiscoverService,
-  DiscoverResult,
-} from './discover.service';
+
+import { DiscoverService } from './discover.service';
+import type { DiscoverSearchResponse } from './discover.service';
 
 @Controller('discover')
 export class DiscoverController {
-  constructor(private readonly discoverService: DiscoverService) {}
+  constructor(
+    private readonly discoverService: DiscoverService,
+  ) {}
 
   @Get('search')
-async search(
-  @Query('q') query: string,
-  @Query('category') category = 'all',
-  @Query('location') location = '',
-  @Query('page') page = '1',
-  @Query('limit') limit = '10',
-  @Req() request: Request,
-): Promise<{
-  results: DiscoverResult[];
-  total: number;
-  page: number;
-  limit: number;
-  hasMore: boolean;
-  query: string;
-  category: string;
-  location: string;
-  source: string;
-  live: boolean;
-  searchedAt: string;
-}> {
+  async search(
+    @Query('q') query: string,
+    @Query('category') category = 'all',
+    @Query('location') location = '',
+    @Query('page') page = '1',
+    @Query('limit') limit = '10',
+    @Req() request: Request,
+  ): Promise<DiscoverSearchResponse> {
     const cleanQuery = String(query || '').trim();
 
     if (cleanQuery.length < 2) {
@@ -56,8 +45,13 @@ async search(
     const pageNumber = Number(page);
     const limitNumber = Number(limit);
 
-    if (!Number.isInteger(pageNumber) || pageNumber < 1) {
-      throw new BadRequestException('Invalid page number.');
+    if (
+      !Number.isInteger(pageNumber) ||
+      pageNumber < 1
+    ) {
+      throw new BadRequestException(
+        'Invalid page number.',
+      );
     }
 
     if (
@@ -65,7 +59,9 @@ async search(
       limitNumber < 1 ||
       limitNumber > 10
     ) {
-      throw new BadRequestException('Limit must be between 1 and 10.');
+      throw new BadRequestException(
+        'Limit must be between 1 and 10.',
+      );
     }
 
     const ip =
@@ -79,7 +75,8 @@ async search(
       throw new HttpException(
         {
           statusCode: HttpStatus.TOO_MANY_REQUESTS,
-          message: 'Too many Discover searches. Please try again shortly.',
+          message:
+            'Too many Discover searches. Please try again shortly.',
         },
         HttpStatus.TOO_MANY_REQUESTS,
       );
@@ -88,7 +85,9 @@ async search(
     return this.discoverService.search({
       query: cleanQuery,
       category,
-      location: String(location || '').trim().slice(0, 100),
+      location: String(location || '')
+        .trim()
+        .slice(0, 100),
       page: pageNumber,
       limit: limitNumber,
     });

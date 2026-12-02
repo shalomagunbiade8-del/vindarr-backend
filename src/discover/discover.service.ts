@@ -17,7 +17,7 @@ type DiscoverCategory =
   | 'restaurants'
   | 'services';
 
-interface DiscoverSearchInput {
+export interface DiscoverSearchInput {
   query: string;
   category?: string;
   location?: string;
@@ -36,6 +36,20 @@ export interface DiscoverResult {
   official: boolean;
   tags: string[];
   updatedAt: string | null;
+}
+
+export interface DiscoverSearchResponse {
+  results: DiscoverResult[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  query: string;
+  category: string;
+  location: string;
+  source: string;
+  live: boolean;
+  searchedAt: string;
 }
 
 interface CachedSearch {
@@ -74,11 +88,22 @@ export class DiscoverService {
     ],
     stores: ['online stores', 'shopping', 'marketplaces', 'retail'],
     restaurants: ['restaurants', 'food', 'dining', 'cafes'],
-    services: ['professional services', 'local services', 'service providers'],
+    services: [
+      'professional services',
+      'local services',
+      'service providers',
+    ],
   };
 
   private readonly categoryMatchers: Record<string, string[]> = {
-    jobs: ['job', 'career', 'vacancy', 'employment', 'recruit', 'internship'],
+    jobs: [
+      'job',
+      'career',
+      'vacancy',
+      'employment',
+      'recruit',
+      'internship',
+    ],
     scholarships: [
       'scholarship',
       'fellowship',
@@ -101,6 +126,7 @@ export class DiscoverService {
   };
 
   private readonly cache = new Map<string, CachedSearch>();
+
   private readonly rateLimits = new Map<
     string,
     { count: number; resetAt: number }
@@ -147,19 +173,28 @@ export class DiscoverService {
     this.rateLimits.set(ip, current);
   }
 
-  async search(input: DiscoverSearchInput) {
+  async search(
+    input: DiscoverSearchInput,
+  ): Promise<DiscoverSearchResponse> {
     const query = String(input.query || '').trim();
     const category = this.normalizeCategory(input.category);
     const location = String(input.location || '').trim();
 
     const page = Math.max(1, Number(input.page) || 1);
+
     const limit = Math.min(
       this.maxPageSize,
       Math.max(1, Number(input.limit) || this.defaultPageSize),
     );
 
     if (query.length < 2) {
-      return this.createEmptyResponse(query, category, location, page, limit);
+      return this.createEmptyResponse(
+        query,
+        category,
+        location,
+        page,
+        limit,
+      );
     }
 
     if (query.length > 150) {
@@ -167,6 +202,7 @@ export class DiscoverService {
     }
 
     const cacheKey = this.createCacheKey(query, category, location);
+
     let cached = this.cache.get(cacheKey);
 
     if (cached && cached.expiresAt <= Date.now()) {
@@ -200,7 +236,11 @@ export class DiscoverService {
     }
 
     const start = (page - 1) * limit;
-    const paginatedResults = cached.results.slice(start, start + limit);
+
+    const paginatedResults = cached.results.slice(
+      start,
+      start + limit,
+    );
 
     return {
       results: paginatedResults,
@@ -243,26 +283,30 @@ export class DiscoverService {
     const searchQuery = [...new Set(searchParts)].join(' ');
 
     const controller = new AbortController();
+
     const timeout = setTimeout(() => controller.abort(), 15000);
 
     try {
-      const response = await fetch('https://api.tavily.com/search', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      const response = await fetch(
+        'https://api.tavily.com/search',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            api_key: apiKey,
+            query: searchQuery,
+            search_depth: 'advanced',
+            topic: 'general',
+            max_results: this.providerResultLimit,
+            include_answer: false,
+            include_raw_content: false,
+          }),
+          signal: controller.signal,
         },
-        body: JSON.stringify({
-          api_key: apiKey,
-          query: searchQuery,
-          search_depth: 'advanced',
-          topic: 'general',
-          max_results: this.providerResultLimit,
-          include_answer: false,
-          include_raw_content: false,
-        }),
-        signal: controller.signal,
-      });
+      );
 
       if (response.status === 401 || response.status === 403) {
         throw new ServiceUnavailableException(
@@ -283,18 +327,27 @@ export class DiscoverService {
       }
 
       const data = await response.json();
+
       const providerResults = Array.isArray(data?.results)
         ? data.results
         : [];
 
       const normalized = providerResults
-        .map((item: any) => this.normalizeProviderResult(item, category))
-        .filter((item: DiscoverResult | null): item is DiscoverResult =>
-          Boolean(item),
+        .map((item: any) =>
+          this.normalizeProviderResult(item, category),
+        )
+        .filter(
+          (item: DiscoverResult | null): item is DiscoverResult =>
+            Boolean(item),
         );
 
       return this.removeDuplicates(
-        this.rankResults(normalized, query, category, location),
+        this.rankResults(
+          normalized,
+          query,
+          category,
+          location,
+        ),
       );
     } catch (error: any) {
       if (
@@ -339,7 +392,12 @@ export class DiscoverService {
     }
 
     const hostname = parsedUrl.hostname.replace(/^www\./, '');
-    const title = this.cleanText(item.title || hostname, 180);
+
+    const title = this.cleanText(
+      item.title || hostname,
+      180,
+    );
+
     const description = this.cleanText(
       item.content || item.description || '',
       600,
@@ -358,7 +416,8 @@ export class DiscoverService {
       id: this.createResultId(parsedUrl.toString()),
       title,
       description:
-        description || 'Visit the original website for more information.',
+        description ||
+        'Visit the original website for more information.',
       category,
       url: parsedUrl.toString(),
       source: hostname,
@@ -398,7 +457,10 @@ export class DiscoverService {
         }
 
         for (const term of locationTerms) {
-          if (title.includes(term) || description.includes(term)) {
+          if (
+            title.includes(term) ||
+            description.includes(term)
+          ) {
             score += 1;
           }
         }
@@ -409,17 +471,23 @@ export class DiscoverService {
       .map(({ item }) => item);
   }
 
-  private removeDuplicates(results: DiscoverResult[]): DiscoverResult[] {
+  private removeDuplicates(
+    results: DiscoverResult[],
+  ): DiscoverResult[] {
     const seen = new Set<string>();
     const unique: DiscoverResult[] = [];
 
     for (const item of results) {
       try {
         const url = new URL(item.url);
+
         url.hash = '';
         url.search = '';
 
-        const key = url.toString().replace(/\/$/, '').toLowerCase();
+        const key = url
+          .toString()
+          .replace(/\/$/, '')
+          .toLowerCase();
 
         if (seen.has(key)) continue;
 
@@ -436,8 +504,12 @@ export class DiscoverService {
   private detectCategory(text: string): string {
     const normalized = text.toLowerCase();
 
-    for (const [category, terms] of Object.entries(this.categoryMatchers)) {
-      if (terms.some((term) => normalized.includes(term))) {
+    for (const [category, terms] of Object.entries(
+      this.categoryMatchers,
+    )) {
+      if (
+        terms.some((term) => normalized.includes(term))
+      ) {
         return category;
       }
     }
@@ -465,7 +537,10 @@ export class DiscoverService {
       .filter((word) => word.length > 1);
   }
 
-  private cleanText(value: unknown, maxLength: number): string {
+  private cleanText(
+    value: unknown,
+    maxLength: number,
+  ): string {
     return String(value || '')
       .replace(/<[^>]*>/g, ' ')
       .replace(/\s+/g, ' ')
@@ -473,10 +548,16 @@ export class DiscoverService {
       .slice(0, maxLength);
   }
 
-  private normalizeCategory(value?: string): DiscoverCategory {
-    const category = String(value || 'all').toLowerCase().trim();
+  private normalizeCategory(
+    value?: string,
+  ): DiscoverCategory {
+    const category = String(value || 'all')
+      .toLowerCase()
+      .trim();
 
-    return this.allowedCategories.includes(category as DiscoverCategory)
+    return this.allowedCategories.includes(
+      category as DiscoverCategory,
+    )
       ? (category as DiscoverCategory)
       : 'all';
   }
@@ -507,7 +588,7 @@ export class DiscoverService {
     location: string,
     page: number,
     limit: number,
-  ) {
+  ): DiscoverSearchResponse {
     return {
       results: [],
       total: 0,

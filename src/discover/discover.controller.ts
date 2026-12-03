@@ -82,7 +82,8 @@ export class DiscoverController {
       );
     }
 
-    return this.discoverService.search({
+    
+return this.discoverService.search({
       query: cleanQuery,
       category,
       location: String(location || '')

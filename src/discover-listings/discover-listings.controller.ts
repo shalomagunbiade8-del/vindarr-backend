@@ -1,3 +1,4 @@
+
 import {
   BadRequestException,
   Body,
@@ -25,19 +26,24 @@ import { DiscoverListingsService } from './discover-listings.service';
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 
+// Local upload type avoids dependency on Express.Multer namespace.
+interface UploadedVideoFile {
+  fieldname: string;
+  originalname: string;
+  encoding: string;
+  mimetype: string;
+  size: number;
+  buffer: Buffer;
+}
+
 function getUser(
   req: Request,
 ): { id: number; role?: string } {
   const user: any = (req as any).user;
 
-  const id = Number(
-    user?.id ?? user?.userId,
-  );
+  const id = Number(user?.id ?? user?.userId);
 
-  if (
-    !Number.isInteger(id) ||
-    id <= 0
-  ) {
+  if (!Number.isInteger(id) || id <= 0) {
     throw new BadRequestException(
       'Your login session could not be verified.',
     );
@@ -78,9 +84,7 @@ export class DiscoverListingsController {
   featured(
     @Query('limit') limit = '6',
   ) {
-    return this.service.featured(
-      Number(limit),
-    );
+    return this.service.featured(Number(limit));
   }
 
   // GET /listings/:id
@@ -98,16 +102,10 @@ export class DiscoverListingsController {
   @UseInterceptors(
     FileInterceptor('video', {
       storage: memoryStorage(),
-
       limits: {
         fileSize: MAX_VIDEO_BYTES,
       },
-
-      fileFilter: (
-        _req,
-        file,
-        callback,
-      ) => {
+      fileFilter: (_req, file, callback) => {
         if (
           !file.mimetype ||
           !file.mimetype.startsWith('video/')
@@ -125,7 +123,7 @@ export class DiscoverListingsController {
     }),
   )
   async uploadVideo(
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: UploadedVideoFile,
   ) {
     if (!file) {
       throw new BadRequestException(
@@ -141,21 +139,20 @@ export class DiscoverListingsController {
 
     const uploaded: any = await new Promise(
       (resolve, reject) => {
-        const stream =
-          cloudinary.uploader.upload_stream(
-            {
-              resource_type: 'video',
-              folder: 'vindarr_discover_listings',
-              chunk_size: 6_000_000,
-            },
-            (error, result) => {
-              if (error) {
-                return reject(error);
-              }
+        const stream = cloudinary.uploader.upload_stream(
+          {
+            resource_type: 'video',
+            folder: 'vindarr_discover_listings',
+            chunk_size: 6_000_000,
+          },
+          (error, result) => {
+            if (error) {
+              return reject(error);
+            }
 
-              resolve(result);
-            },
-          );
+            resolve(result);
+          },
+        );
 
         streamifier
           .createReadStream(file.buffer)
@@ -186,10 +183,7 @@ export class DiscoverListingsController {
   ) {
     const user = getUser(req);
 
-    return this.service.create(
-      user.id,
-      body,
-    );
+    return this.service.create(user.id, body);
   }
 
   // DELETE /listings/:id

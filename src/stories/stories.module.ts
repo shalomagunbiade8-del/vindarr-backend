@@ -1,3 +1,4 @@
+
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
@@ -14,12 +15,20 @@ import { User } from '../users/user.entity';
     TypeOrmModule.forFeature([
       Story,
       StoryComment,
-      User
-    ])
+      User,
+    ]),
   ],
 
-  controllers: [StoriesController],
+  controllers: [
+    StoriesController,
+  ],
 
-  providers: [StoriesService],
+  providers: [
+    StoriesService,
+  ],
+
+  exports: [
+    StoriesService,
+  ],
 })
 export class StoriesModule {}

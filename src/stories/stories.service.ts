@@ -1,248 +1,439 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+} from '@nestjs/common';
+
+import {
+  InjectRepository,
+} from '@nestjs/typeorm';
+
+import {
+  Repository,
+  ILike,
+} from 'typeorm';
+
 import { Story } from './story.entity';
 import { CreateStoryDto } from './dto/create-story.dto';
 import { User } from '../users/user.entity';
-import { ILike } from 'typeorm'; 
 import { StoryComment } from './story-comment.entity';
-
 
 @Injectable()
 export class StoriesService {
-
   constructor(
-  @InjectRepository(Story)
-  private storyRepository: Repository<Story>,
+    @InjectRepository(Story)
+    private storyRepository: Repository<Story>,
 
-  @InjectRepository(User)
-  private userRepository: Repository<User>,
+    @InjectRepository(User)
+    private userRepository: Repository<User>,
 
-  @InjectRepository(StoryComment)
-private commentRepository: Repository<StoryComment>,
-) {} 
+    @InjectRepository(StoryComment)
+    private commentRepository: Repository<StoryComment>,
+  ) {}
+
+  // =====================================
+  // CREATE STORY
+  // =====================================
 
   async create(dto: CreateStoryDto, userId: number) {
+    const user = await this.userRepository.findOne({
+      where: { id: userId },
+    });
 
-  const user = await this.userRepository.findOne({
-    where: { id: userId }
-  });
+    if (!user) {
+      throw new NotFoundException('User not found.');
+    }
 
-  if (!dto.title || !dto.content) {
-  throw new Error('Title and content required');
-}
+    const title = String(dto.title || '').trim();
+    const content = String(dto.content || '').trim();
 
-  const story = this.storyRepository.create({
-    title: dto.title,
-    content: dto.content,
-    imageUrl: dto.imageUrl || undefined,
-    userId: userId,
+    if (!title) {
+      throw new BadRequestException(
+        'Story title is required.',
+      );
+    }
 
-    // ✅ REAL avatar from DB
-    avatar: user?.avatar || "https://i.pravatar.cc/150"
-  });
+    if (!content) {
+      throw new BadRequestException(
+        'Story content is required.',
+      );
+    }
 
-  return this.storyRepository.save(story);
-} 
+    const imageUrl: string | null =
+      dto.imageUrl || null;
 
+    const videoUrl: string | null =
+      dto.videoUrl || null;
 
-  async findAll(currentUserId?: number, page = 1, limit = 6) {
+    if (!imageUrl && !videoUrl) {
+      throw new BadRequestException(
+        'An image or video is required.',
+      );
+    }
 
-  const [stories, total] = await this.storyRepository.findAndCount({
-    relations: ['user'],
-    order: {
-  createdAt: 'DESC',
-  id: 'DESC',
-},
-    skip: (page - 1) * limit,
-    take: limit,
-  });
+    if (imageUrl && videoUrl) {
+      throw new BadRequestException(
+        'A story can contain either an image or a video, not both.',
+      );
+    }
 
-  return {
-  data: stories.map(story => ({
-    id: story.id,
-    title: story.title,
-    content: story.content,
-    imageUrl: story.imageUrl,
-    avatar: story.avatar || "https://i.pravatar.cc/150",
-    createdAt: story.createdAt,
-    author: story.user?.username || "User",
-    username: story.user?.username || "User",
-    likesCount: story.likedBy?.length || 0,
-    isLiked: currentUserId
-      ? story.likedBy?.includes(currentUserId)
-      : false,
-    userId: story.userId,
-  })),
+    const mediaType: 'image' | 'video' =
+      videoUrl ? 'video' : 'image';
 
-  total,
-  page,
-  limit,
+    const story = this.storyRepository.create({
+      title,
+      content,
+      imageUrl,
+      videoUrl,
+      mediaType,
+      userId,
+      avatar: user.avatar || 'https://i.pravatar.cc/150',
+    });
 
-  hasMore:
-    page * limit < total,
-};
-} 
+    return this.storyRepository.save(story);
+  }
+
+  // =====================================
+  // GET ALL STORIES
+  // =====================================
+
+  async findAll(
+    currentUserId?: number,
+    page = 1,
+    limit = 6,
+  ) {
+    page = Math.max(1, Number(page) || 1);
+
+    limit = Math.min(
+      30,
+      Math.max(1, Number(limit) || 6),
+    );
+
+    const [stories, total] =
+      await this.storyRepository.findAndCount({
+        relations: ['user'],
+        order: {
+          createdAt: 'DESC',
+          id: 'DESC',
+        },
+        skip: (page - 1) * limit,
+        take: limit,
+      });
+
+    return {
+      data: stories.map(story => ({
+        id: story.id,
+        title: story.title,
+        content: story.content,
+
+        imageUrl: story.imageUrl || null,
+        videoUrl: story.videoUrl || null,
+        mediaType: story.mediaType || 'image',
+
+        avatar:
+          story.avatar ||
+          story.user?.avatar ||
+          'https://i.pravatar.cc/150',
+
+        createdAt: story.createdAt,
+
+        author: story.user?.username || 'User',
+        username: story.user?.username || 'User',
+
+        likesCount: story.likedBy?.length || 0,
+
+        isLiked: currentUserId
+          ? story.likedBy?.includes(currentUserId) || false
+          : false,
+
+        userId: story.userId,
+      })),
+
+      total,
+      page,
+      limit,
+      hasMore: page * limit < total,
+    };
+  }
+
+  // =====================================
+  // GET ONE STORY
+  // =====================================
+
+  async findOne(id: number) {
+    const story = await this.storyRepository.findOne({
+      where: { id },
+      relations: ['user'],
+    });
+
+    if (!story) {
+      throw new NotFoundException('Story not found.');
+    }
+
+    return {
+      id: story.id,
+      title: story.title,
+      content: story.content,
+
+      imageUrl: story.imageUrl || null,
+      videoUrl: story.videoUrl || null,
+      mediaType: story.mediaType || 'image',
+
+      avatar:
+        story.avatar ||
+        story.user?.avatar ||
+        'https://i.pravatar.cc/150',
+
+      createdAt: story.createdAt,
+      username: story.user?.username || 'User',
+      userId: story.userId,
+      likesCount: story.likedBy?.length || 0,
+    };
+  }
+
+  // =====================================
+  // DELETE STORY
+  // =====================================
 
   async deleteStory(id: number, userId: number) {
-  const story = await this.storyRepository.findOne({
-    where: { id },
-  });
+    const story = await this.storyRepository.findOne({
+      where: { id },
+    });
 
-  if (!story) {
-    throw new NotFoundException('Story not found');
+    if (!story) {
+      throw new NotFoundException('Story not found.');
+    }
+
+    if (story.userId !== userId) {
+      throw new ForbiddenException(
+        'You cannot delete this story.',
+      );
+    }
+
+    await this.storyRepository.delete(id);
+
+    return {
+      message: 'Story deleted successfully',
+    };
   }
 
-  if (story.userId !== userId) {
-    throw new ForbiddenException('You cannot delete this story');
+  // =====================================
+  // LIKE / UNLIKE STORY
+  // =====================================
+
+  async toggleLike(storyId: number, userId: number) {
+    const story = await this.storyRepository.findOne({
+      where: { id: storyId },
+    });
+
+    if (!story) {
+      throw new NotFoundException('Story not found.');
+    }
+
+    if (!story.likedBy) {
+      story.likedBy = [];
+    }
+
+    const alreadyLiked =
+      story.likedBy.includes(userId);
+
+    if (alreadyLiked) {
+      story.likedBy = story.likedBy.filter(
+        id => id !== userId,
+      );
+    } else {
+      story.likedBy.push(userId);
+    }
+
+    await this.storyRepository.save(story);
+
+    return {
+      liked: !alreadyLiked,
+      likesCount: story.likedBy.length,
+    };
   }
 
-  await this.storyRepository.delete(id);
+  // =====================================
+  // SEARCH STORIES
+  // =====================================
 
-  return { message: 'Story deleted successfully' };
-} 
+  async search(query: string) {
+    const cleanQuery = String(query || '').trim();
 
-async toggleLike(storyId: number, userId: number) {
-  const story = await this.storyRepository.findOne({
-    where: { id: storyId },
-  });
+    if (!cleanQuery) {
+      return [];
+    }
 
-  if (!story) {
-    throw new NotFoundException('Story not found');
+    const stories = await this.storyRepository.find({
+      where: [
+        { title: ILike(`%${cleanQuery}%`) },
+        { content: ILike(`%${cleanQuery}%`) },
+      ],
+      relations: ['user'],
+      order: {
+        createdAt: 'DESC',
+      },
+      take: 20,
+    });
+
+    return stories.map(story => ({
+      id: story.id,
+      title: story.title,
+      content: story.content,
+
+      imageUrl: story.imageUrl || null,
+      videoUrl: story.videoUrl || null,
+      mediaType: story.mediaType || 'image',
+
+      avatar:
+        story.avatar ||
+        story.user?.avatar ||
+        'https://i.pravatar.cc/150',
+
+      username: story.user?.username || 'User',
+      createdAt: story.createdAt,
+      likesCount: story.likedBy?.length || 0,
+    }));
   }
 
-  if (!story.likedBy) {
-    story.likedBy = [];
+  // =====================================
+  // UPDATE STORY
+  // =====================================
+
+  async update(
+    id: number,
+    dto: CreateStoryDto,
+    userId: number,
+  ) {
+    const story = await this.storyRepository.findOne({
+      where: { id },
+    });
+
+    if (!story) {
+      throw new NotFoundException('Story not found.');
+    }
+
+    if (story.userId !== userId) {
+      throw new ForbiddenException(
+        'You cannot update this story.',
+      );
+    }
+
+    if (dto.title !== undefined) {
+      const title = String(dto.title).trim();
+
+      if (!title) {
+        throw new BadRequestException(
+          'Story title cannot be empty.',
+        );
+      }
+
+      story.title = title;
+    }
+
+    if (dto.content !== undefined) {
+      const content = String(dto.content).trim();
+
+      if (!content) {
+        throw new BadRequestException(
+          'Story content cannot be empty.',
+        );
+      }
+
+      story.content = content;
+    }
+
+    if (dto.imageUrl !== undefined) {
+      story.imageUrl = dto.imageUrl || null;
+    }
+
+    if (dto.videoUrl !== undefined) {
+      story.videoUrl = dto.videoUrl || null;
+    }
+
+    if (dto.mediaType !== undefined) {
+      story.mediaType = dto.mediaType;
+    } else if (dto.videoUrl) {
+      story.mediaType = 'video';
+    } else if (dto.imageUrl) {
+      story.mediaType = 'image';
+    }
+
+    if (story.imageUrl && story.videoUrl) {
+      throw new BadRequestException(
+        'A story can contain either an image or a video, not both.',
+      );
+    }
+
+    return this.storyRepository.save(story);
   }
 
-  const alreadyLiked = story.likedBy.includes(userId);
+  // =====================================
+  // ADD COMMENT
+  // =====================================
 
-  if (alreadyLiked) {
-    story.likedBy = story.likedBy.filter(id => id !== userId);
-  } else {
-    story.likedBy.push(userId);
-  }
+  async addComment(
+    storyId: number,
+    content: string,
+    userId: number,
+  ) {
+    const story = await this.storyRepository.findOne({
+      where: { id: storyId },
+    });
 
-  await this.storyRepository.save(story);
+    if (!story) {
+      throw new NotFoundException('Story not found.');
+    }
 
-  return {
-    liked: !alreadyLiked,
-    likesCount: story.likedBy.length,
-  };
-}
+    const user = await this.userRepository.findOne({
+      where: { id: userId },
+    });
 
-async search(query: string) {
+    if (!user) {
+      throw new NotFoundException('User not found.');
+    }
 
-  const stories = await this.storyRepository.find({
-    where: [
-      { title: ILike(`%${query}%`) },
-      { content: ILike(`%${query}%`) }
-    ],
-    relations: ['user'],
-    order: { createdAt: 'DESC' },
-    take: 20
-  });
+    const cleanContent = String(content || '').trim();
 
-  return stories.map(story => ({
-    id: story.id,
-    title: story.title,
-    content: story.content,
-    imageUrl: story.imageUrl,
-    avatar: story.avatar,
-    username: story.user?.username || 'User',
-    createdAt: story.createdAt,
-    likesCount: story.likedBy?.length || 0
-  }));
+    if (!cleanContent) {
+      throw new BadRequestException(
+        'Comment cannot be empty.',
+      );
+    }
 
-}
-
-async findOne(id: number) {
-  const story = await this.storyRepository.findOne({
-    where: { id },
-    relations: ['user']
-  });
-
-  if (!story) {
-    throw new NotFoundException('Story not found');
-  }
-
-  return {
-    id: story.id,
-    title: story.title,
-    content: story.content,
-    imageUrl: story.imageUrl,
-    avatar: story.avatar,
-    createdAt: story.createdAt,
-    username: story.user?.username || "User",
-    userId: story.userId,
-    likesCount: story.likedBy?.length || 0
-  };
-} 
-
-async update(id: number, dto: CreateStoryDto, userId: number){
-
-  const story = await this.storyRepository.findOne({ where: { id } });
-
-  if(!story) throw new NotFoundException();
-
-  if(story.userId !== userId){
-    throw new ForbiddenException();
-  }
-
-  Object.assign(story, dto);
-
-  return this.storyRepository.save(story);
-} 
-
-async addComment(
-  storyId: number,
-  content: string,
-  userId: number,
-) {
-
-  const story = await this.storyRepository.findOne({
-    where: { id: storyId },
-  });
-
-  if (!story) {
-    throw new NotFoundException('Story not found');
-  }
-
-  const user = await this.userRepository.findOne({
-    where: { id: userId },
-  });
-
-  if (!user) {
-    throw new NotFoundException('User not found');
-  }
-
-  const comment =
-    this.commentRepository.create({
-      content,
+    const comment = this.commentRepository.create({
+      content: cleanContent,
       story,
       user,
     });
 
-  return this.commentRepository.save(comment);
+    return this.commentRepository.save(comment);
+  }
 
-}
+  // =====================================
+  // GET COMMENTS
+  // =====================================
 
-async getComments(storyId: number){
+  async getComments(storyId: number) {
+    const story = await this.storyRepository.findOne({
+      where: { id: storyId },
+    });
 
-  return this.commentRepository.find({
-    where: {
-  story: {
-    id: storyId,
-  },
-},
-
-    relations: ['user'],
-
-    order: {
-      createdAt: 'DESC'
+    if (!story) {
+      throw new NotFoundException('Story not found.');
     }
-  });
 
+    return this.commentRepository.find({
+      where: {
+        story: {
+          id: storyId,
+        },
+      },
+      relations: ['user'],
+      order: {
+        createdAt: 'DESC',
+      },
+    });
+  }
 }
-
-} 

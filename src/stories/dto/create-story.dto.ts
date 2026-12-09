@@ -1,15 +1,17 @@
 import {
   IsOptional,
   IsString,
+  IsIn,
 } from 'class-validator';
 
 export class CreateStoryDto {
+  @IsString()
+  @IsOptional()
+  title?: string;
 
   @IsString()
-  title: string;
-
-  @IsString()
-  content: string;
+  @IsOptional()
+  content?: string;
 
   @IsOptional()
   @IsString()
@@ -17,6 +19,13 @@ export class CreateStoryDto {
 
   @IsOptional()
   @IsString()
-  avatar?: string;
+  videoUrl?: string;
 
+  @IsOptional()
+  @IsIn(['image', 'video'])
+  mediaType?: 'image' | 'video';
+
+  @IsOptional()
+  @IsString()
+  avatar?: string;
 }

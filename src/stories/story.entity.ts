@@ -13,25 +13,54 @@ import { StoryComment } from './story-comment.entity';
 
 @Entity()
 export class Story {
-
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column({
-  nullable: true,
-})
-title: string;
+  // =====================================
+  // STORY CONTENT
+  // =====================================
 
   @Column({
-  type: 'text',
-  nullable: true,
-})
-content: string;
+    nullable: true,
+  })
+  title: string;
 
-  @Column({ nullable: true })
-  imageUrl: string;
+  @Column({
+    type: 'text',
+    nullable: true,
+  })
+  content: string;
 
-  @Column({ nullable: true })
+  // =====================================
+  // STORY MEDIA
+  // =====================================
+
+  @Column({
+    type: 'text',
+    nullable: true,
+  })
+  imageUrl: string | null;
+
+  @Column({
+    type: 'text',
+    nullable: true,
+  })
+  videoUrl: string | null;
+
+  @Column({
+    type: 'varchar',
+    length: 10,
+    default: 'image',
+  })
+  mediaType: 'image' | 'video';
+
+  // =====================================
+  // AUTHOR INFORMATION
+  // =====================================
+
+  @Column({
+    nullable: true,
+  })
   avatar: string;
 
   @Column()
@@ -41,17 +70,29 @@ content: string;
   @JoinColumn({ name: 'userId' })
   user: User;
 
+  // =====================================
+  // COMMENTS
+  // =====================================
+
   @OneToMany(
     () => StoryComment,
-    comment => comment.story
+    comment => comment.story,
   )
   comments: StoryComment[];
 
+  // =====================================
+  // LIKES
+  // =====================================
+
   @Column('int', {
     array: true,
-    default: []
+    default: [],
   })
   likedBy: number[];
+
+  // =====================================
+  // DATE
+  // =====================================
 
   @CreateDateColumn()
   createdAt: Date;

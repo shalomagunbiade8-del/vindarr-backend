@@ -56,10 +56,12 @@ import { SavedModule } from './saved/saved.module';
 import { CollectionsModule } from './collections/collections.module';
 
 import { Saved} from './saved/saved.entity';
+import { Job} from './jobs/job.entity';
 import { Collection} from './collections/collection.entity';
 import { ReviewsModule } from './reviews/reviews.module';
 import { DiscoverModule } from './discover/discover.module';
 import { DiscoverListingsModule } from './discover-listings/discover-listings.module';
+import { JobsModule } from './jobs/jobs.module';
 
 
 
@@ -98,6 +100,7 @@ Message,
  Poll,
  Saved,
  Collection,
+ Job,
     ],
 
     synchronize: true,
@@ -152,6 +155,7 @@ CollectionsModule,
 ReviewsModule,
 DiscoverModule,
 DiscoverListingsModule,
+JobsModule,
 ],
 
   // =====================================

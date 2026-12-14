@@ -1,3 +1,4 @@
+
 import {
   Controller,
   Get,
@@ -25,8 +26,7 @@ import {
 export class VideosController {
 
   constructor(
-    private readonly videosService:
-      VideosService,
+    private readonly videosService: VideosService,
   ) {}
 
 
@@ -48,7 +48,6 @@ export class VideosController {
         body?.type || '',
       ).trim();
 
-
     if (!type) {
 
       throw new BadRequestException(
@@ -57,7 +56,6 @@ export class VideosController {
 
     }
 
-
     const allowedTypes = [
       'video',
       'ebook',
@@ -65,11 +63,8 @@ export class VideosController {
       'essential',
     ];
 
-
     if (
-      !allowedTypes.includes(
-        type,
-      )
+      !allowedTypes.includes(type)
     ) {
 
       throw new BadRequestException(
@@ -78,24 +73,20 @@ export class VideosController {
 
     }
 
-
     const title =
       String(
         body?.title || '',
       ).trim();
-
 
     const context =
       String(
         body?.context || '',
       ).trim();
 
-
     const category =
       String(
         body?.category || '',
       ).trim();
-
 
     if (!title) {
 
@@ -105,7 +96,6 @@ export class VideosController {
 
     }
 
-
     if (!context) {
 
       throw new BadRequestException(
@@ -114,7 +104,6 @@ export class VideosController {
 
     }
 
-
     if (!category) {
 
       throw new BadRequestException(
@@ -122,7 +111,6 @@ export class VideosController {
       );
 
     }
-
 
     if (
       type === 'video' &&
@@ -135,7 +123,6 @@ export class VideosController {
 
     }
 
-
     if (
       type === 'ebook' &&
       !body.fileUrl
@@ -147,7 +134,6 @@ export class VideosController {
 
     }
 
-
     if (
       type === 'ebook' &&
       !body.coverUrl
@@ -158,7 +144,6 @@ export class VideosController {
       );
 
     }
-
 
     if (
       (
@@ -174,7 +159,6 @@ export class VideosController {
 
     }
 
-
     return this.videosService.create(
 
       {
@@ -188,20 +172,16 @@ export class VideosController {
         type,
 
         videoUrl:
-          body.videoUrl ||
-          null,
+          body.videoUrl || null,
 
         fileUrl:
-          body.fileUrl ||
-          null,
+          body.fileUrl || null,
 
         coverUrl:
-          body.coverUrl ||
-          null,
+          body.coverUrl || null,
 
         price:
-          body.price ??
-          0,
+          body.price ?? 0,
 
       },
 
@@ -213,33 +193,39 @@ export class VideosController {
 
 
   // ==========================================
-  // FAIR DISCOVERY FEED
+  // SESSION-BASED DISCOVERY FEED
   //
-  // GET /videos/feed?page=1&limit=10
+  // GET /videos/feed
+  //   ?page=1
+  //   &limit=10
+  //   &session=UNIQUE_SESSION_KEY
   //
-  // IMPORTANT:
-  // This MUST remain before @Get(':id').
+  // Keep this route BEFORE @Get(':id').
   // ==========================================
 
   @Get('feed')
   getDiscoveryFeed(
 
     @Query('page')
-    page: number = 1,
+    page: string = '1',
 
     @Query('limit')
-    limit: number = 10,
+    limit: string = '10',
+
+    @Query('session')
+    session: string = 'vindarr-default',
 
   ) {
 
-    return this.videosService
-      .getDiscoveryFeed(
+    return this.videosService.getDiscoveryFeed(
 
-        Number(page),
+      Number(page),
 
-        Number(limit),
+      Number(limit),
 
-      );
+      session,
+
+    );
 
   }
 
@@ -247,29 +233,30 @@ export class VideosController {
   // ==========================================
   // GET ALL VIDEOS
   //
-  // Existing chronological endpoint.
+  // Chronological feed.
   // Newest first.
+  //
+  // GET /videos?page=1&limit=10
   // ==========================================
 
   @Get()
   findAll(
 
     @Query('page')
-    page: number = 1,
+    page: string = '1',
 
     @Query('limit')
-    limit: number = 10,
+    limit: string = '10',
 
   ) {
 
-    return this.videosService
-      .findAll(
+    return this.videosService.findAll(
 
-        Number(page),
+      Number(page),
 
-        Number(limit),
+      Number(limit),
 
-      );
+    );
 
   }
 
@@ -286,10 +273,9 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .searchVideos(
-        query,
-      );
+    return this.videosService.searchVideos(
+      query,
+    );
 
   }
 
@@ -306,10 +292,9 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .getMarket(
-        type,
-      );
+    return this.videosService.getMarket(
+      type,
+    );
 
   }
 
@@ -326,10 +311,9 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .getVideosByCreator(
-        Number(creatorId),
-      );
+    return this.videosService.getVideosByCreator(
+      Number(creatorId),
+    );
 
   }
 
@@ -346,16 +330,15 @@ export class VideosController {
     @Req() req: any,
   ) {
 
-    return this.videosService
-      .getVideosByCreator(
-        req.user.userId,
-      );
+    return this.videosService.getVideosByCreator(
+      req.user.userId,
+    );
 
   }
 
 
   // ==========================================
-  // RELATED
+  // RELATED CONTENT
   // ==========================================
 
   @Get(':id/related')
@@ -366,10 +349,9 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .getRelatedVideos(
-        Number(id),
-      );
+    return this.videosService.getRelatedVideos(
+      Number(id),
+    );
 
   }
 
@@ -386,10 +368,9 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .findOne(
-        Number(id),
-      );
+    return this.videosService.findOne(
+      Number(id),
+    );
 
   }
 
@@ -412,14 +393,13 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .deleteVideo(
+    return this.videosService.deleteVideo(
 
-        Number(id),
+      Number(id),
 
-        req.user.userId,
+      req.user.userId,
 
-      );
+    );
 
   }
 
@@ -442,14 +422,13 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .pressUnderstand(
+    return this.videosService.pressUnderstand(
 
-        Number(id),
+      Number(id),
 
-        req.user.userId,
+      req.user.userId,
 
-      );
+    );
 
   }
 
@@ -475,16 +454,15 @@ export class VideosController {
 
   ) {
 
-    return this.videosService
-      .updateVideo(
+    return this.videosService.updateVideo(
 
-        Number(id),
+      Number(id),
 
-        body,
+      body,
 
-        req.user.userId,
+      req.user.userId,
 
-      );
+    );
 
   }
 

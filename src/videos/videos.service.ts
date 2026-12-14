@@ -1,3 +1,4 @@
+
 import {
   Injectable,
   NotFoundException,
@@ -11,8 +12,7 @@ import {
 
 import {
   Repository,
-  MoreThanOrEqual,
-  LessThan,
+  In,
 } from 'typeorm';
 
 import { Video } from './video.entity';
@@ -28,23 +28,18 @@ export class VideosService {
   constructor(
 
     @InjectRepository(Video)
-    private readonly videoRepository:
-      Repository<Video>,
+    private readonly videoRepository: Repository<Video>,
 
     @InjectRepository(User)
-    private readonly userRepository:
-      Repository<User>,
+    private readonly userRepository: Repository<User>,
 
     @InjectRepository(Understand)
-    private readonly understandRepository:
-      Repository<Understand>,
+    private readonly understandRepository: Repository<Understand>,
 
     @InjectRepository(Library)
-    private readonly libraryRepository:
-      Repository<Library>,
+    private readonly libraryRepository: Repository<Library>,
 
-    private readonly reviewsService:
-      ReviewsService,
+    private readonly reviewsService: ReviewsService,
 
   ) {}
 
@@ -65,59 +60,37 @@ export class VideosService {
         },
       });
 
-
     if (!user) {
-
-      throw new NotFoundException(
-        'User not found',
-      );
-
+      throw new NotFoundException('User not found');
     }
-
 
     const video =
       this.videoRepository.create({
 
-        title:
-          dto.title,
+        title: dto.title,
 
-        context:
-          dto.context,
+        context: dto.context,
 
-        category:
-          dto.category,
+        category: dto.category,
 
-        type:
-          dto.type,
+        type: dto.type,
 
-        videoUrl:
-          dto.videoUrl || null,
+        videoUrl: dto.videoUrl || null,
 
-        fileUrl:
-          dto.fileUrl || null,
+        fileUrl: dto.fileUrl || null,
 
-        coverUrl:
-          dto.coverUrl || null,
+        coverUrl: dto.coverUrl || null,
 
-        price:
-          this.normalizePrice(
-            dto.price,
-          ),
+        price: this.normalizePrice(dto.price),
 
-        creator:
-          user,
+        creator: user,
 
-        creatorId:
-          userId,
+        creatorId: userId,
 
       });
 
-
     const savedVideo =
-      await this.videoRepository.save(
-        video,
-      );
-
+      await this.videoRepository.save(video);
 
     return this.videoRepository.findOne({
 
@@ -147,11 +120,8 @@ export class VideosService {
       value === undefined ||
       value === ''
     ) {
-
       return 0;
-
     }
-
 
     const cleaned =
       String(value)
@@ -159,19 +129,14 @@ export class VideosService {
         .replace(/₦/g, '')
         .trim();
 
-
-    const number =
-      Number(cleaned);
-
+    const number = Number(cleaned);
 
     if (
-      Number.isNaN(number)
+      !Number.isFinite(number) ||
+      number < 0
     ) {
-
       return 0;
-
     }
-
 
     return number;
 
@@ -179,130 +144,47 @@ export class VideosService {
 
 
   // ==========================================
-  // FIND ALL
-  //
-  // Existing chronological feed.
-  // Newest content remains first here.
+  // MAP VIDEO RESPONSE
   // ==========================================
 
-  async findAll(
-    page: number = 1,
-    limit: number = 10,
+  private mapVideo(
+    v: Video,
   ) {
-
-    page =
-      Math.max(
-        1,
-        Number(page) || 1,
-      );
-
-
-    limit =
-      Math.min(
-        50,
-        Math.max(
-          1,
-          Number(limit) || 10,
-        ),
-      );
-
-
-    const skip =
-      (page - 1) * limit;
-
-
-    const [
-      videos,
-      total,
-    ] =
-      await this.videoRepository
-        .findAndCount({
-
-          relations: [
-            'creator',
-            'comments',
-            'comments.author',
-          ],
-
-          order: {
-            createdAt: 'DESC',
-            id: 'DESC',
-          },
-
-          skip,
-
-          take: limit,
-
-        });
-
 
     return {
 
-      data:
-        videos.map(
-          (v) => ({
+      id: v.id,
 
-            id:
-              v.id,
+      title: v.title,
 
-            title:
-              v.title,
+      category: v.category,
 
-            category:
-              v.category,
+      context: v.context,
 
-            context:
-              v.context,
+      type: v.type,
 
-            type:
-              v.type,
+      videoUrl: v.videoUrl,
 
-            videoUrl:
-              v.videoUrl,
+      fileUrl: v.fileUrl,
 
-            fileUrl:
-              v.fileUrl,
+      coverUrl: v.coverUrl,
 
-            coverUrl:
-              v.coverUrl,
+      price: v.price,
 
-            price:
-              v.price,
+      understandCount: v.understandCount,
 
-            understandCount:
-              v.understandCount,
+      creatorId: v.creatorId,
 
-            creatorId:
-              v.creatorId,
+      creatorUsername:
+        v.creator?.username || 'User',
 
-            creatorUsername:
-              v.creator?.username ||
-              'User',
+      creatorAvatar:
+        v.creator?.avatar || null,
 
-            creatorAvatar:
-              v.creator?.avatar ||
-              null,
+      comments:
+        v.comments || [],
 
-            comments:
-              v.comments ||
-              [],
-
-            createdAt:
-              v.createdAt,
-
-          }),
-        ),
-
-      total,
-
-      page,
-
-      limit,
-
-      hasMore:
-        skip +
-        videos.length <
-        total,
+      createdAt: v.createdAt,
 
     };
 
@@ -310,53 +192,25 @@ export class VideosService {
 
 
   // ==========================================
-  // FAIR DISCOVERY FEED
+  // FIND ALL
   //
-  // GET /videos/feed?page=1&limit=10
+  // Normal chronological feed.
+  // Newest content first.
   //
-  // Approximately:
-  //
-  // 30% recent content
-  // 70% older content
-  //
-  // Older content receives a stable daily
-  // shuffle so older posts can appear near
-  // the beginning of the feed.
-  //
-  // IMPORTANT:
-  //
-  // /videos remains chronological.
-  //
-  // Only /videos/feed uses this system.
+  // GET /videos?page=1&limit=10
   // ==========================================
 
-  // ==========================================
-// FAIR DISCOVERY FEED
-//
-// GET /videos/feed?page=1&limit=10
-//
-// Approximately:
-// 30% recent content
-// 70% older content
-//
-// Database-safe version.
-// Does NOT use MD5(), CONCAT(), or
-// database-specific random functions.
-// ==========================================
+  async findAll(
+    page: number = 1,
+    limit: number = 10,
+  ) {
 
-async getDiscoveryFeed(
-  page: number = 1,
-  limit: number = 10,
-) {
-
-  page =
-    Math.max(
+    page = Math.max(
       1,
       Number(page) || 1,
     );
 
-  limit =
-    Math.min(
+    limit = Math.min(
       50,
       Math.max(
         1,
@@ -364,174 +218,14 @@ async getDiscoveryFeed(
       ),
     );
 
+    const skip =
+      (page - 1) * limit;
 
-  // ----------------------------------------
-  // CURRENT UTC DAY
-  // ----------------------------------------
-
-  const now =
-    new Date();
-
-  const todayStart =
-    new Date(
-      Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate(),
-      ),
-    );
-
-
-  // ----------------------------------------
-  // RECENT = LAST 3 UTC DAYS
-  // ----------------------------------------
-
-  const recentSince =
-    new Date(
-      todayStart.getTime() -
-      3 *
-      24 *
-      60 *
-      60 *
-      1000,
-    );
-
-
-  // ----------------------------------------
-  // PAGE MIX
-  //
-  // limit 10:
-  // 3 recent
-  // 7 older
-  // ----------------------------------------
-
-  const recentCount =
-    Math.min(
-      limit,
-      Math.max(
-        1,
-        Math.round(
-          limit * 0.3,
-        ),
-      ),
-    );
-
-  const olderCount =
-    Math.max(
-      0,
-      limit -
-      recentCount,
-    );
-
-
-  // ----------------------------------------
-  // PAGINATION
-  // ----------------------------------------
-
-  const recentSkip =
-    (page - 1) *
-    recentCount;
-
-  const olderSkip =
-    (page - 1) *
-    olderCount;
-
-
-  // ----------------------------------------
-  // COUNT BOTH POOLS
-  // ----------------------------------------
-
-  const [
-    recentTotal,
-    olderTotal,
-  ] =
-    await Promise.all([
-
-      this.videoRepository.count({
-
-        where: {
-          createdAt:
-            MoreThanOrEqual(
-              recentSince,
-            ),
-        },
-
-      }),
-
-      this.videoRepository.count({
-
-        where: {
-          createdAt:
-            LessThan(
-              recentSince,
-            ),
-        },
-
-      }),
-
-    ]);
-
-
-  // ----------------------------------------
-  // LOAD RECENT CONTENT
-  //
-  // IMPORTANT:
-  // Use normal TypeORM ordering.
-  // No MD5 / CONCAT / database-specific SQL.
-  // ----------------------------------------
-
-  const recentVideos =
-    await this.videoRepository.find({
-
-      where: {
-        createdAt:
-          MoreThanOrEqual(
-            recentSince,
-          ),
-      },
-
-      relations: [
-        'creator',
-        'comments',
-        'comments.author',
-      ],
-
-      order: {
-        createdAt: 'DESC',
-        id: 'DESC',
-      },
-
-      skip:
-        recentSkip,
-
-      take:
-        recentCount,
-
-    });
-
-
-  // ----------------------------------------
-  // LOAD OLDER CONTENT
-  // ----------------------------------------
-
-  let olderVideos:
-    Video[] = [];
-
-
-  if (
-    olderCount > 0 &&
-    olderTotal > 0
-  ) {
-
-    olderVideos =
-      await this.videoRepository.find({
-
-        where: {
-          createdAt:
-            LessThan(
-              recentSince,
-            ),
-        },
+    const [
+      videos,
+      total,
+    ] =
+      await this.videoRepository.findAndCount({
 
         relations: [
           'creator',
@@ -544,330 +238,652 @@ async getDiscoveryFeed(
           id: 'DESC',
         },
 
-        skip:
-          olderSkip,
+        skip,
 
-        take:
-          olderCount,
+        take: limit,
 
       });
 
-  }
+    return {
 
+      data: videos.map(
+        (video) => this.mapVideo(video),
+      ),
 
-  // ----------------------------------------
-  // DETERMINISTIC DAILY ROTATION
-  //
-  // Instead of relying on MD5 in SQL,
-  // rotate the page positions in JavaScript.
-  //
-  // This is database-independent.
-  // ----------------------------------------
+      total,
 
-  const dailyNumber =
-    Number(
-      `${now.getUTCFullYear()}${String(
-        now.getUTCMonth() + 1,
-      ).padStart(2, '0')}${String(
-        now.getUTCDate(),
-      ).padStart(2, '0')}`,
-    );
+      page,
 
+      limit,
 
-  const rotate =
-    <T>(
-      items: T[],
-      offset: number,
-    ): T[] => {
-
-      if (
-        items.length <= 1
-      ) {
-
-        return items;
-
-      }
-
-
-      const safeOffset =
-        Math.abs(
-          offset,
-        ) %
-        items.length;
-
-
-      return [
-
-        ...items.slice(
-          safeOffset,
-        ),
-
-        ...items.slice(
-          0,
-          safeOffset,
-        ),
-
-      ];
+      hasMore:
+        skip + videos.length < total,
 
     };
 
-
-  const rotatedRecent =
-    rotate(
-      recentVideos,
-      dailyNumber %
-      Math.max(
-        1,
-        recentVideos.length,
-      ),
-    );
+  }
 
 
-  const rotatedOlder =
-    rotate(
-      olderVideos,
-      (
-        dailyNumber +
-        7
-      ) %
-      Math.max(
-        1,
-        olderVideos.length,
-      ),
-    );
-
-
-  // ----------------------------------------
-  // INTERLEAVE RECENT + OLDER
+  // ==========================================
+  // SESSION-BASED DISCOVERY FEED
   //
-  // Example:
+  // GET /videos/feed
+  //   ?page=1
+  //   &limit=10
+  //   &session=UNIQUE_SESSION_KEY
   //
-  // R O O R O O R O O O
-  // ----------------------------------------
-
-  const result:
-    Video[] = [];
-
-
-  let recentIndex =
-    0;
-
-  let olderIndex =
-    0;
-
-
-  const recentSlots =
-    new Set<number>();
+  // TARGET:
+  // 30% recent content
+  // 70% older content
+  //
+  // A session key produces one consistent
+  // sequence across all pages.
+  //
+  // A new session key produces a new shuffle.
+  //
+  // /videos remains chronological.
+  // Only /videos/feed uses this algorithm.
+  // ==========================================
 
 
-  if (
-    recentCount > 0
-  ) {
+  // ------------------------------------------
+  // CREATE A NUMERIC SEED FROM SESSION KEY
+  // ------------------------------------------
+
+  private createSeed(
+    value: string,
+  ): number {
+
+    let hash = 2166136261;
 
     for (
       let i = 0;
-      i < recentCount;
+      i < value.length;
       i++
     ) {
 
-      const slot =
-        Math.floor(
-          (
-            i *
-            limit
-          ) /
-          recentCount,
+      hash ^= value.charCodeAt(i);
+
+      hash = Math.imul(
+        hash,
+        16777619,
+      );
+
+    }
+
+    return hash >>> 0;
+
+  }
+
+
+  // ------------------------------------------
+  // SEEDED RANDOM GENERATOR
+  //
+  // Same seed = same random sequence.
+  // Different seed = different sequence.
+  // ------------------------------------------
+
+  private createRandom(
+    seed: number,
+  ): () => number {
+
+    let state = seed >>> 0;
+
+    return () => {
+
+      state += 0x6D2B79F5;
+
+      let t = state;
+
+      t = Math.imul(
+        t ^ (t >>> 15),
+        t | 1,
+      );
+
+      t ^= t + Math.imul(
+        t ^ (t >>> 7),
+        t | 61,
+      );
+
+      return (
+        (t ^ (t >>> 14)) >>> 0
+      ) / 4294967296;
+
+    };
+
+  }
+
+
+  // ------------------------------------------
+  // SEEDED FISHER-YATES SHUFFLE
+  // ------------------------------------------
+
+  private shuffleArray<T>(
+    items: T[],
+    random: () => number,
+  ): T[] {
+
+    const result = [...items];
+
+    for (
+      let i = result.length - 1;
+      i > 0;
+      i--
+    ) {
+
+      const j = Math.floor(
+        random() * (i + 1),
+      );
+
+      [
+        result[i],
+        result[j],
+      ] = [
+        result[j],
+        result[i],
+      ];
+
+    }
+
+    return result;
+
+  }
+
+
+  // ------------------------------------------
+  // GET DISCOVERY FEED
+  // ------------------------------------------
+
+  async getDiscoveryFeed(
+    page: number = 1,
+    limit: number = 10,
+    session: string = 'vindarr-default',
+  ) {
+
+    // ----------------------------------------
+    // NORMALIZE PAGINATION
+    // ----------------------------------------
+
+    page = Math.max(
+      1,
+      Number(page) || 1,
+    );
+
+    limit = Math.min(
+      50,
+      Math.max(
+        1,
+        Number(limit) || 10,
+      ),
+    );
+
+    const skip =
+      (page - 1) * limit;
+
+
+    // ----------------------------------------
+    // NORMALIZE SESSION KEY
+    // ----------------------------------------
+
+    const sessionKey =
+      String(
+        session || 'vindarr-default',
+      )
+        .trim()
+        .slice(0, 200) || 'vindarr-default';
+
+
+    // ----------------------------------------
+    // DEFINE RECENT CONTENT
+    //
+    // Recent means content published within
+    // the last 3 UTC days.
+    //
+    // The boundary is calculated from UTC
+    // midnight to keep the recent/archive
+    // partition consistent throughout a day.
+    // ----------------------------------------
+
+    const now = new Date();
+
+    const todayStart = new Date(
+      Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate(),
+      ),
+    );
+
+    const recentSince = new Date(
+      todayStart.getTime() -
+      3 * 24 * 60 * 60 * 1000,
+    );
+
+
+    // ----------------------------------------
+    // GET RECENT VIDEO IDS
+    //
+    // Fetch IDs only at this stage.
+    // Do not load full video relations for
+    // every record in the database.
+    // ----------------------------------------
+
+    const recentRows =
+      await this.videoRepository
+
+        .createQueryBuilder('video')
+
+        .select(
+          'video.id',
+          'id',
+        )
+
+        .where(
+          'video.createdAt >= :recentSince',
+          {
+            recentSince,
+          },
+        )
+
+        .orderBy(
+          'video.id',
+          'ASC',
+        )
+
+        .getRawMany<{
+          id: number | string;
+        }>();
+
+
+    // ----------------------------------------
+    // GET OLDER VIDEO IDS
+    // ----------------------------------------
+
+    const olderRows =
+      await this.videoRepository
+
+        .createQueryBuilder('video')
+
+        .select(
+          'video.id',
+          'id',
+        )
+
+        .where(
+          'video.createdAt < :recentSince',
+          {
+            recentSince,
+          },
+        )
+
+        .orderBy(
+          'video.id',
+          'ASC',
+        )
+
+        .getRawMany<{
+          id: number | string;
+        }>();
+
+
+    // ----------------------------------------
+    // CONVERT IDS TO NUMBERS
+    // ----------------------------------------
+
+    const recentIds =
+      recentRows.map(
+        (row) => Number(row.id),
+      );
+
+    const olderIds =
+      olderRows.map(
+        (row) => Number(row.id),
+      );
+
+
+    // ----------------------------------------
+    // TOTAL CONTENT
+    // ----------------------------------------
+
+    const recentTotal =
+      recentIds.length;
+
+    const olderTotal =
+      olderIds.length;
+
+    const total =
+      recentTotal + olderTotal;
+
+
+    // ----------------------------------------
+    // EMPTY FEED
+    // ----------------------------------------
+
+    if (total === 0) {
+
+      return {
+
+        data: [],
+
+        total: 0,
+
+        page,
+
+        limit,
+
+        hasMore: false,
+
+      };
+
+    }
+
+
+    // ----------------------------------------
+    // CREATE SESSION RANDOM GENERATOR
+    // ----------------------------------------
+
+    const seed =
+      this.createSeed(sessionKey);
+
+    const random =
+      this.createRandom(seed);
+
+
+    // ----------------------------------------
+    // SHUFFLE BOTH POOLS
+    //
+    // The same session key always produces
+    // the same ordering as long as the
+    // underlying video IDs and date pools
+    // have not changed.
+    // ----------------------------------------
+
+    const shuffledRecent =
+      this.shuffleArray(
+        recentIds,
+        random,
+      );
+
+    const shuffledOlder =
+      this.shuffleArray(
+        olderIds,
+        random,
+      );
+
+
+    // ----------------------------------------
+    // CALCULATE 30/70 MIX
+    //
+    // We calculate the target across the
+    // complete available feed, not separately
+    // on every page.
+    //
+    // If one pool is too small, the other
+    // pool fills the remaining positions.
+    // ----------------------------------------
+
+    let recentSlotsCount =
+      Math.round(total * 0.3);
+
+    recentSlotsCount =
+      Math.min(
+        recentTotal,
+        recentSlotsCount,
+      );
+
+    // If there are not enough older videos,
+    // increase the recent allocation.
+
+    if (
+      total - recentSlotsCount >
+      olderTotal
+    ) {
+
+      recentSlotsCount =
+        total - olderTotal;
+
+    }
+
+
+    // ----------------------------------------
+    // CREATE SLOT PATTERN
+    //
+    // true  = recent video
+    // false = older video
+    //
+    // Shuffle the slots too, so the position
+    // of recent videos changes per session.
+    // ----------------------------------------
+
+    const slots: boolean[] = [];
+
+    for (
+      let i = 0;
+      i < recentSlotsCount;
+      i++
+    ) {
+
+      slots.push(true);
+
+    }
+
+    const olderSlotsCount =
+      total - recentSlotsCount;
+
+    for (
+      let i = 0;
+      i < olderSlotsCount;
+      i++
+    ) {
+
+      slots.push(false);
+
+    }
+
+    const shuffledSlots =
+      this.shuffleArray(
+        slots,
+        random,
+      );
+
+
+    // ----------------------------------------
+    // BUILD THE COMPLETE SESSION SEQUENCE
+    // ----------------------------------------
+
+    const orderedIds: number[] = [];
+
+    let recentIndex = 0;
+
+    let olderIndex = 0;
+
+    for (
+      const useRecent of shuffledSlots
+    ) {
+
+      if (
+        useRecent &&
+        recentIndex < shuffledRecent.length
+      ) {
+
+        orderedIds.push(
+          shuffledRecent[recentIndex],
+        );
+
+        recentIndex++;
+
+        continue;
+
+      }
+
+      if (
+        !useRecent &&
+        olderIndex < shuffledOlder.length
+      ) {
+
+        orderedIds.push(
+          shuffledOlder[olderIndex],
+        );
+
+        olderIndex++;
+
+        continue;
+
+      }
+
+      // Fallback in case one pool runs out.
+
+      if (
+        olderIndex < shuffledOlder.length
+      ) {
+
+        orderedIds.push(
+          shuffledOlder[olderIndex],
+        );
+
+        olderIndex++;
+
+        continue;
+
+      }
+
+      if (
+        recentIndex < shuffledRecent.length
+      ) {
+
+        orderedIds.push(
+          shuffledRecent[recentIndex],
+        );
+
+        recentIndex++;
+
+      }
+
+    }
+
+
+    // ----------------------------------------
+    // GET THE REQUESTED PAGE IDS
+    // ----------------------------------------
+
+    const pageIds =
+      orderedIds.slice(
+        skip,
+        skip + limit,
+      );
+
+
+    // ----------------------------------------
+    // NO CONTENT ON THIS PAGE
+    // ----------------------------------------
+
+    if (pageIds.length === 0) {
+
+      return {
+
+        data: [],
+
+        total,
+
+        page,
+
+        limit,
+
+        hasMore: false,
+
+      };
+
+    }
+
+
+    // ----------------------------------------
+    // FETCH FULL VIDEO RECORDS
+    //
+    // Only load the records needed for this
+    // page, including creator and comments.
+    // ----------------------------------------
+
+    const videos =
+      await this.videoRepository.find({
+
+        where: {
+          id: In(pageIds),
+        },
+
+        relations: [
+          'creator',
+          'comments',
+          'comments.author',
+        ],
+
+      });
+
+
+    // ----------------------------------------
+    // RESTORE SESSION ORDER
+    //
+    // SQL IN() does not guarantee the order
+    // of returned records.
+    //
+    // Restore the exact shuffled order here.
+    // ----------------------------------------
+
+    const videoMap =
+      new Map<number, Video>();
+
+    for (
+      const video of videos
+    ) {
+
+      videoMap.set(
+        Number(video.id),
+        video,
+      );
+
+    }
+
+    const orderedVideos =
+      pageIds
+
+        .map(
+          (id) => videoMap.get(id),
+        )
+
+        .filter(
+          (video): video is Video =>
+            Boolean(video),
         );
 
 
-      recentSlots.add(
-        slot,
-      );
+    // ----------------------------------------
+    // HAS MORE
+    // ----------------------------------------
 
-    }
-
-  }
-
-
-  for (
-    let slot = 0;
-    slot < limit;
-    slot++
-  ) {
-
-    const shouldUseRecent =
-      recentSlots.has(
-        slot,
-      );
+    const hasMore =
+      skip + pageIds.length < total;
 
 
-    // --------------------------------------
-    // RECENT SLOT
-    // --------------------------------------
+    // ----------------------------------------
+    // RESPONSE
+    // ----------------------------------------
 
-    if (
-      shouldUseRecent &&
-      recentIndex <
-        rotatedRecent.length
-    ) {
+    return {
 
-      result.push(
-        rotatedRecent[
-          recentIndex
-        ],
-      );
-
-      recentIndex++;
-
-      continue;
-
-    }
-
-
-    // --------------------------------------
-    // OLDER SLOT
-    // --------------------------------------
-
-    if (
-      olderIndex <
-        rotatedOlder.length
-    ) {
-
-      result.push(
-        rotatedOlder[
-          olderIndex
-        ],
-      );
-
-      olderIndex++;
-
-      continue;
-
-    }
-
-
-    // --------------------------------------
-    // FALLBACK TO REMAINING RECENT
-    // --------------------------------------
-
-    if (
-      recentIndex <
-        rotatedRecent.length
-    ) {
-
-      result.push(
-        rotatedRecent[
-          recentIndex
-        ],
-      );
-
-      recentIndex++;
-
-    }
-
-  }
-
-
-  // ----------------------------------------
-  // HAS MORE
-  // ----------------------------------------
-
-  const recentHasMore =
-    (
-      recentSkip +
-      recentVideos.length
-    ) <
-    recentTotal;
-
-
-  const olderHasMore =
-    olderCount > 0 &&
-    (
-      olderSkip +
-      olderVideos.length
-    ) <
-    olderTotal;
-
-
-  const hasMore =
-    recentHasMore ||
-    olderHasMore;
-
-
-  // ----------------------------------------
-  // RESPONSE
-  // ----------------------------------------
-
-  return {
-
-    data:
-      result.map(
-        (v) => ({
-
-          id:
-            v.id,
-
-          title:
-            v.title,
-
-          category:
-            v.category,
-
-          context:
-            v.context,
-
-          type:
-            v.type,
-
-          videoUrl:
-            v.videoUrl,
-
-          fileUrl:
-            v.fileUrl,
-
-          coverUrl:
-            v.coverUrl,
-
-          price:
-            v.price,
-
-          understandCount:
-            v.understandCount,
-
-          creatorId:
-            v.creatorId,
-
-          creatorUsername:
-            v.creator?.username ||
-            'User',
-
-          creatorAvatar:
-            v.creator?.avatar ||
-            null,
-
-          comments:
-            v.comments ||
-            [],
-
-          createdAt:
-            v.createdAt,
-
-        }),
+      data: orderedVideos.map(
+        (video) => this.mapVideo(video),
       ),
 
-    total:
-      recentTotal +
-      olderTotal,
+      total,
 
-    page,
+      page,
 
-    limit,
+      limit,
 
-    hasMore,
+      hasMore,
 
-  };
+    };
 
-}
+  }
 
 
   // ==========================================
@@ -893,7 +909,6 @@ async getDiscoveryFeed(
 
       });
 
-
     if (!video) {
 
       throw new NotFoundException(
@@ -902,64 +917,44 @@ async getDiscoveryFeed(
 
     }
 
-
     const rating =
       await this.reviewsService.getProductRating(
         video.id,
       );
 
-
     return {
 
-      id:
-        video.id,
+      id: video.id,
 
-      title:
-        video.title,
+      title: video.title,
 
-      category:
-        video.category,
+      category: video.category,
 
-      context:
-        video.context,
+      context: video.context,
 
-      type:
-        video.type,
+      type: video.type,
 
-      videoUrl:
-        video.videoUrl,
+      videoUrl: video.videoUrl,
 
-      fileUrl:
-        video.fileUrl,
+      fileUrl: video.fileUrl,
 
-      coverUrl:
-        video.coverUrl,
+      coverUrl: video.coverUrl,
 
-      price:
-        video.price,
+      price: video.price,
 
-      creatorId:
-        video.creatorId,
+      creatorId: video.creatorId,
 
       creatorUsername:
-        video.creator?.username ||
-        'User',
+        video.creator?.username || 'User',
 
       creatorAvatar:
-        video.creator?.avatar ||
-        null,
+        video.creator?.avatar || null,
 
       creatorEmail:
-        video.creator?.email ||
-        null,
+        video.creator?.email || null,
 
       comments:
-        video.comments ||
-        [],
-
-      // =====================================
-      // REVIEWS
-      // =====================================
+        video.comments || [],
 
       averageRating:
         rating.averageRating,
@@ -967,8 +962,7 @@ async getDiscoveryFeed(
       totalReviews:
         rating.totalReviews,
 
-      createdAt:
-        video.createdAt,
+      createdAt: video.createdAt,
 
     };
 
@@ -976,7 +970,7 @@ async getDiscoveryFeed(
 
 
   // ==========================================
-  // RELATED
+  // RELATED VIDEOS
   // ==========================================
 
   async getRelatedVideos(
@@ -992,7 +986,6 @@ async getDiscoveryFeed(
 
       });
 
-
     if (!currentVideo) {
 
       throw new NotFoundException(
@@ -1001,13 +994,10 @@ async getDiscoveryFeed(
 
     }
 
-
     const related =
       await this.videoRepository
 
-        .createQueryBuilder(
-          'video',
-        )
+        .createQueryBuilder('video')
 
         .leftJoinAndSelect(
           'video.creator',
@@ -1017,8 +1007,7 @@ async getDiscoveryFeed(
         .where(
           'video.category = :category',
           {
-            category:
-              currentVideo.category,
+            category: currentVideo.category,
           },
         )
 
@@ -1043,53 +1032,39 @@ async getDiscoveryFeed(
 
         .getMany();
 
-
     return related.map(
       (video) => ({
 
-        id:
-          video.id,
+        id: video.id,
 
-        title:
-          video.title,
+        title: video.title,
 
-        category:
-          video.category,
+        category: video.category,
 
-        context:
-          video.context,
+        context: video.context,
 
-        type:
-          video.type,
+        type: video.type,
 
-        videoUrl:
-          video.videoUrl,
+        videoUrl: video.videoUrl,
 
-        fileUrl:
-          video.fileUrl,
+        fileUrl: video.fileUrl,
 
-        coverUrl:
-          video.coverUrl,
+        coverUrl: video.coverUrl,
 
-        price:
-          video.price,
+        price: video.price,
 
         understandCount:
           video.understandCount,
 
-        creatorId:
-          video.creatorId,
+        creatorId: video.creatorId,
 
         creatorUsername:
-          video.creator?.username ||
-          'User',
+          video.creator?.username || 'User',
 
         creatorAvatar:
-          video.creator?.avatar ||
-          null,
+          video.creator?.avatar || null,
 
-        createdAt:
-          video.createdAt,
+        createdAt: video.createdAt,
 
       }),
     );
@@ -1142,7 +1117,6 @@ async getDiscoveryFeed(
 
       });
 
-
     if (!video) {
 
       throw new NotFoundException(
@@ -1151,9 +1125,9 @@ async getDiscoveryFeed(
 
     }
 
-
     if (
-      video.creatorId !== userId
+      Number(video.creatorId) !==
+      Number(userId)
     ) {
 
       throw new ForbiddenException(
@@ -1162,11 +1136,7 @@ async getDiscoveryFeed(
 
     }
 
-
-    await this.videoRepository.delete(
-      id,
-    );
-
+    await this.videoRepository.delete(id);
 
     return {
 
@@ -1196,7 +1166,6 @@ async getDiscoveryFeed(
 
       });
 
-
     if (!video) {
 
       throw new NotFoundException(
@@ -1205,20 +1174,15 @@ async getDiscoveryFeed(
 
     }
 
-
     const existing =
       await this.understandRepository.findOne({
 
         where: {
-
           videoId,
-
           userId,
-
         },
 
       });
-
 
     if (existing) {
 
@@ -1234,7 +1198,6 @@ async getDiscoveryFeed(
 
     }
 
-
     const understand =
       this.understandRepository.create({
 
@@ -1244,20 +1207,14 @@ async getDiscoveryFeed(
 
       });
 
-
     await this.understandRepository.save(
       understand,
     );
 
-
     video.understandCount =
       (video.understandCount || 0) + 1;
 
-
-    await this.videoRepository.save(
-      video,
-    );
-
+    await this.videoRepository.save(video);
 
     const creator =
       await this.userRepository.findOne({
@@ -1268,19 +1225,16 @@ async getDiscoveryFeed(
 
       });
 
-
     if (creator) {
 
       creator.totalUnderstand =
         (creator.totalUnderstand || 0) + 1;
-
 
       await this.userRepository.save(
         creator,
       );
 
     }
-
 
     return {
 
@@ -1300,19 +1254,17 @@ async getDiscoveryFeed(
     query: string,
   ) {
 
-    if (!query) {
-
+    if (!query || !query.trim()) {
       return [];
-
     }
 
+    const searchTerm =
+      `%${query.trim()}%`;
 
     const videos =
       await this.videoRepository
 
-        .createQueryBuilder(
-          'video',
-        )
+        .createQueryBuilder('video')
 
         .leftJoinAndSelect(
           'video.creator',
@@ -1324,27 +1276,29 @@ async getDiscoveryFeed(
           'comments',
         )
 
+        .leftJoinAndSelect(
+          'comments.author',
+          'commentAuthor',
+        )
+
         .where(
           'LOWER(video.title) LIKE LOWER(:query)',
           {
-            query:
-              `%${query}%`,
+            query: searchTerm,
           },
         )
 
         .orWhere(
           'LOWER(video.category) LIKE LOWER(:query)',
           {
-            query:
-              `%${query}%`,
+            query: searchTerm,
           },
         )
 
         .orWhere(
           'LOWER(video.context) LIKE LOWER(:query)',
           {
-            query:
-              `%${query}%`,
+            query: searchTerm,
           },
         )
 
@@ -1355,55 +1309,8 @@ async getDiscoveryFeed(
 
         .getMany();
 
-
     return videos.map(
-      (v) => ({
-
-        id:
-          v.id,
-
-        title:
-          v.title,
-
-        category:
-          v.category,
-
-        context:
-          v.context,
-
-        type:
-          v.type,
-
-        videoUrl:
-          v.videoUrl,
-
-        fileUrl:
-          v.fileUrl,
-
-        coverUrl:
-          v.coverUrl,
-
-        price:
-          v.price,
-
-        understandCount:
-          v.understandCount,
-
-        creatorId:
-          v.creatorId,
-
-        creatorUsername:
-          v.creator?.username ||
-          'User',
-
-        creatorAvatar:
-          v.creator?.avatar ||
-          null,
-
-        createdAt:
-          v.createdAt,
-
-      }),
+      (video) => this.mapVideo(video),
     );
 
   }
@@ -1420,9 +1327,7 @@ async getDiscoveryFeed(
     const query =
       this.videoRepository
 
-        .createQueryBuilder(
-          'item',
-        )
+        .createQueryBuilder('item')
 
         .leftJoinAndSelect(
           'item.creator',
@@ -1439,7 +1344,6 @@ async getDiscoveryFeed(
           'DESC',
         );
 
-
     if (
       type &&
       type !== 'all'
@@ -1454,68 +1358,48 @@ async getDiscoveryFeed(
 
     }
 
-
     const items =
       await query.getMany();
 
-
     return {
 
-      data:
-        items.map(
-          (item) => ({
+      data: items.map(
+        (item) => ({
 
-            id:
-              item.id,
+          id: item.id,
 
-            title:
-              item.title,
+          title: item.title,
 
-            context:
-              item.context,
+          context: item.context,
 
-            type:
-              item.type,
+          type: item.type,
 
-            videoUrl:
-              item.videoUrl,
+          videoUrl: item.videoUrl,
 
-            fileUrl:
-              item.fileUrl,
+          fileUrl: item.fileUrl,
 
-            coverUrl:
-              item.coverUrl,
+          coverUrl: item.coverUrl,
 
-            price:
-              item.price,
+          price: item.price,
 
-            creatorId:
-              item.creatorId,
+          creatorId: item.creatorId,
 
-            creatorUsername:
-              item.creator?.username ||
-              'User',
+          creatorUsername:
+            item.creator?.username || 'User',
 
-            // Seller email for
-            // marketplace enquiries.
-            // Password/hash is NOT exposed.
-            creatorEmail:
-              item.creator?.email ||
-              null,
+          creatorEmail:
+            item.creator?.email || null,
 
-            creatorAvatar:
-              item.creator?.avatar ||
-              null,
+          creatorAvatar:
+            item.creator?.avatar || null,
 
-            comments:
-              item.comments ||
-              [],
+          comments:
+            item.comments || [],
 
-            createdAt:
-              item.createdAt,
+          createdAt: item.createdAt,
 
-          }),
-        ),
+        }),
+      ),
 
     };
 
@@ -1525,10 +1409,8 @@ async getDiscoveryFeed(
   // ==========================================
   // UPDATE CONTENT
   //
-  // Expects JSON.
-  //
-  // Cloudinary media has already
-  // been uploaded by the browser.
+  // Cloudinary media has already been
+  // uploaded by the browser.
   // ==========================================
 
   async updateVideo(
@@ -1546,7 +1428,6 @@ async getDiscoveryFeed(
 
       });
 
-
     if (!video) {
 
       throw new NotFoundException(
@@ -1555,9 +1436,9 @@ async getDiscoveryFeed(
 
     }
 
-
     if (
-      video.creatorId !== userId
+      Number(video.creatorId) !==
+      Number(userId)
     ) {
 
       throw new ForbiddenException(
@@ -1565,7 +1446,6 @@ async getDiscoveryFeed(
       );
 
     }
-
 
     const allowedFields = [
 
@@ -1580,14 +1460,12 @@ async getDiscoveryFeed(
 
     ];
 
-
     const hasUpdate =
       allowedFields.some(
         (field) =>
           dto &&
           dto[field] !== undefined,
       );
-
 
     if (!hasUpdate) {
 
@@ -1597,99 +1475,63 @@ async getDiscoveryFeed(
 
     }
 
-
-    if (
-      dto.title !== undefined
-    ) {
+    if (dto.title !== undefined) {
 
       video.title =
-        String(
-          dto.title,
-        ).trim();
+        String(dto.title).trim();
 
     }
 
-
-    if (
-      dto.context !== undefined
-    ) {
+    if (dto.context !== undefined) {
 
       video.context =
-        String(
-          dto.context,
-        ).trim();
+        String(dto.context).trim();
 
     }
 
-
-    if (
-      dto.category !== undefined
-    ) {
+    if (dto.category !== undefined) {
 
       video.category =
         dto.category;
 
     }
 
-
-    if (
-      dto.type !== undefined
-    ) {
+    if (dto.type !== undefined) {
 
       video.type =
         dto.type;
 
     }
 
-
-    if (
-      dto.videoUrl !== undefined
-    ) {
+    if (dto.videoUrl !== undefined) {
 
       video.videoUrl =
-        dto.videoUrl ||
-        null;
+        dto.videoUrl || null;
 
     }
 
-
-    if (
-      dto.fileUrl !== undefined
-    ) {
+    if (dto.fileUrl !== undefined) {
 
       video.fileUrl =
-        dto.fileUrl ||
-        null;
+        dto.fileUrl || null;
 
     }
 
-
-    if (
-      dto.coverUrl !== undefined
-    ) {
+    if (dto.coverUrl !== undefined) {
 
       video.coverUrl =
-        dto.coverUrl ||
-        null;
+        dto.coverUrl || null;
 
     }
 
-
-    if (
-      dto.price !== undefined
-    ) {
+    if (dto.price !== undefined) {
 
       video.price =
-        this.normalizePrice(
-          dto.price,
-        );
+        this.normalizePrice(dto.price);
 
     }
 
-
-    return this.videoRepository.save(
-      video,
-    );
+    return this.videoRepository.save(video);
 
   }
 

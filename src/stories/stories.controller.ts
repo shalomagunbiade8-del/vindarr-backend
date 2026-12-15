@@ -1,3 +1,4 @@
+
 import {
   Controller,
   Get,
@@ -31,8 +32,19 @@ import { v2 as cloudinary } from 'cloudinary';
 
 import * as streamifier from 'streamifier';
 
-const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
-const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
+// ==========================================
+// UPLOAD LIMITS
+// ==========================================
+
+const MAX_IMAGE_SIZE =
+  10 * 1024 * 1024;
+
+const MAX_VIDEO_SIZE =
+  100 * 1024 * 1024;
+
+// ==========================================
+// UPLOAD TYPES
+// ==========================================
 
 interface UploadedStoryFile {
   fieldname: string;
@@ -54,16 +66,39 @@ export class StoriesController {
     private readonly storiesService: StoriesService,
   ) {}
 
-  // =====================================
+  // ==========================================
+  // GET AUTHENTICATED USER ID
+  // ==========================================
+
+  private getUserId(req: any): number {
+    const userId = Number(
+      req.user?.userId ?? req.user?.id,
+    );
+
+    if (
+      !Number.isInteger(userId) ||
+      userId <= 0
+    ) {
+      throw new BadRequestException(
+        'Your login session could not be verified.',
+      );
+    }
+
+    return userId;
+  }
+
+  // ==========================================
   // CLOUDINARY UPLOAD
-  // =====================================
+  // ==========================================
 
   private async uploadToCloudinary(
     file: UploadedStoryFile,
     mediaType: 'image' | 'video',
   ): Promise<string> {
     const resourceType =
-      mediaType === 'video' ? 'video' : 'image';
+      mediaType === 'video'
+        ? 'video'
+        : 'image';
 
     const result: any = await new Promise(
       (resolve, reject) => {
@@ -71,8 +106,10 @@ export class StoriesController {
           cloudinary.uploader.upload_stream(
             {
               resource_type: resourceType,
+
               folder: 'vindarr_stories',
             },
+
             (error, uploadedResult) => {
               if (error) {
                 return reject(error);
@@ -97,25 +134,39 @@ export class StoriesController {
     return result.secure_url;
   }
 
-  // =====================================
+  // ==========================================
   // CREATE STORY
-  // =====================================
+  // POST /stories
+  // ==========================================
 
   @Post()
   @UseGuards(AuthGuard('jwt'))
   @UseInterceptors(
     FileFieldsInterceptor(
       [
-        { name: 'image', maxCount: 1 },
-        { name: 'video', maxCount: 1 },
+        {
+          name: 'image',
+          maxCount: 1,
+        },
+        {
+          name: 'video',
+          maxCount: 1,
+        },
       ],
+
       {
         storage: memoryStorage(),
+
         limits: {
           fileSize: MAX_VIDEO_SIZE,
           files: 1,
         },
-        fileFilter: (_req, file, callback) => {
+
+        fileFilter: (
+          _req,
+          file,
+          callback,
+        ) => {
           const isImage =
             file.mimetype?.startsWith('image/');
 
@@ -137,12 +188,24 @@ export class StoriesController {
     ),
   )
   async create(
-    @UploadedFiles() files: StoryUploadFields,
-    @Body() dto: CreateStoryDto,
-    @Req() req: any,
+    @UploadedFiles()
+    files: StoryUploadFields,
+
+    @Body()
+    dto: CreateStoryDto,
+
+    @Req()
+    req: any,
   ) {
-    const imageFile = files?.image?.[0];
-    const videoFile = files?.video?.[0];
+    const imageFile =
+      files?.image?.[0];
+
+    const videoFile =
+      files?.video?.[0];
+
+    // ----------------------------------------
+    // VALIDATE UPLOAD
+    // ----------------------------------------
 
     if (imageFile && videoFile) {
       throw new BadRequestException(
@@ -157,11 +220,19 @@ export class StoriesController {
     }
 
     let imageUrl: string | undefined;
+
     let videoUrl: string | undefined;
+
     let mediaType: 'image' | 'video';
 
+    // ----------------------------------------
+    // IMAGE UPLOAD
+    // ----------------------------------------
+
     if (imageFile) {
-      if (imageFile.size > MAX_IMAGE_SIZE) {
+      if (
+        imageFile.size > MAX_IMAGE_SIZE
+      ) {
         throw new BadRequestException(
           'Images must not exceed 10 MB.',
         );
@@ -169,55 +240,83 @@ export class StoriesController {
 
       mediaType = 'image';
 
-      imageUrl = await this.uploadToCloudinary(
-        imageFile,
-        'image',
-      );
-    } else {
+      imageUrl =
+        await this.uploadToCloudinary(
+          imageFile,
+          'image',
+        );
+    }
+
+    // ----------------------------------------
+    // VIDEO UPLOAD
+    // ----------------------------------------
+
+    else {
       if (!videoFile) {
         throw new BadRequestException(
           'Choose an image or video for your story.',
         );
       }
 
+      if (
+        videoFile.size > MAX_VIDEO_SIZE
+      ) {
+        throw new BadRequestException(
+          'Videos must not exceed 100 MB.',
+        );
+      }
+
       mediaType = 'video';
 
-      videoUrl = await this.uploadToCloudinary(
-        videoFile,
-        'video',
-      );
+      videoUrl =
+        await this.uploadToCloudinary(
+          videoFile,
+          'video',
+        );
     }
 
-    const userId = Number(
-      req.user?.userId ?? req.user?.id,
-    );
+    // ----------------------------------------
+    // AUTHENTICATED USER
+    // ----------------------------------------
 
-    if (!Number.isInteger(userId) || userId <= 0) {
-      throw new BadRequestException(
-        'Your login session could not be verified.',
-      );
-    }
+    const userId = this.getUserId(req);
+
+    // ----------------------------------------
+    // SAVE STORY
+    // ----------------------------------------
 
     return this.storiesService.create(
       {
         ...dto,
+
         imageUrl,
+
         videoUrl,
+
         mediaType,
       },
+
       userId,
     );
   }
 
-  // =====================================
+  // ==========================================
   // GET ALL STORIES
-  // =====================================
+  // GET /stories
+  // ==========================================
 
   @Get()
   async findAll(
     @Req() req: any,
-    @Query('page') page = '1',
-    @Query('limit') limit = '6',
+
+    @Query('page')
+    page = '1',
+
+    @Query('limit')
+    limit = '6',
+
+    @Query('session')
+    session = 'vindarr-default',
   ) {
     const currentUserId = Number(
       req.user?.userId ?? req.user?.id,
@@ -225,109 +324,188 @@ export class StoriesController {
 
     return this.storiesService.findAll(
       currentUserId,
+
       Number(page),
+
+      Number(limit),
+
+      session,
+    );
+  }
+
+  // ==========================================
+  // GET MY STORIES
+  // GET /stories/mine
+  // ==========================================
+
+  @Get('mine')
+  @UseGuards(AuthGuard('jwt'))
+  async findMine(
+    @Req() req: any,
+
+    @Query('page')
+    page = '1',
+
+    @Query('limit')
+    limit = '12',
+  ) {
+    const userId = this.getUserId(req);
+
+    return this.storiesService.findMine(
+      userId,
+
+      Number(page),
+
       Number(limit),
     );
   }
 
-  // =====================================
-  // DELETE STORY
-  // =====================================
-
-  @UseGuards(AuthGuard('jwt'))
-  @Delete(':id')
-  async deleteStory(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: any,
-  ) {
-    return this.storiesService.deleteStory(
-      id,
-      Number(req.user.userId ?? req.user.id),
-    );
-  }
-
-  // =====================================
-  // LIKE STORY
-  // =====================================
-
-  @UseGuards(AuthGuard('jwt'))
-  @Post(':id/like')
-  toggleLike(
-    @Param('id', ParseIntPipe) id: number,
-    @Req() req: any,
-  ) {
-    return this.storiesService.toggleLike(
-      id,
-      Number(req.user.userId ?? req.user.id),
-    );
-  }
-
-  // =====================================
+  // ==========================================
   // SEARCH STORIES
-  // =====================================
+  // GET /stories/search?q=
+  // ==========================================
 
   @Get('search')
   async search(
-    @Query('q') q = '',
+    @Query('q')
+    q = '',
   ) {
     return this.storiesService.search(q);
   }
 
-  // =====================================
+  // ==========================================
+  // DELETE STORY
+  // DELETE /stories/:id
+  // ==========================================
+
+  @UseGuards(AuthGuard('jwt'))
+  @Delete(':id')
+  async deleteStory(
+    @Param('id', ParseIntPipe)
+    id: number,
+
+    @Req()
+    req: any,
+  ) {
+    const userId = this.getUserId(req);
+
+    return this.storiesService.deleteStory(
+      id,
+      userId,
+    );
+  }
+
+  // ==========================================
+  // LIKE / UNLIKE STORY
+  // POST /stories/:id/like
+  // ==========================================
+
+  @UseGuards(AuthGuard('jwt'))
+  @Post(':id/like')
+  toggleLike(
+    @Param('id', ParseIntPipe)
+    id: number,
+
+    @Req()
+    req: any,
+  ) {
+    const userId = this.getUserId(req);
+
+    return this.storiesService.toggleLike(
+      id,
+      userId,
+    );
+  }
+
+  // ==========================================
   // ADD COMMENT
-  // =====================================
+  // POST /stories/:id/comments
+  // ==========================================
 
   @UseGuards(AuthGuard('jwt'))
   @Post(':id/comments')
   addComment(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() body: { content: string },
-    @Req() req: any,
+    @Param('id', ParseIntPipe)
+    id: number,
+
+    @Body()
+    body: { content: string },
+
+    @Req()
+    req: any,
   ) {
+    const userId = this.getUserId(req);
+
     return this.storiesService.addComment(
       id,
-      body.content,
-      Number(req.user.userId ?? req.user.id),
+
+      body?.content,
+
+      userId,
     );
   }
 
-  // =====================================
+  // ==========================================
   // GET COMMENTS
-  // =====================================
+  // GET /stories/:id/comments
+  // ==========================================
 
   @Get(':id/comments')
   getComments(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe)
+    id: number,
   ) {
     return this.storiesService.getComments(id);
   }
 
-  // =====================================
+  // ==========================================
   // GET ONE STORY
-  // =====================================
+  // GET /stories/:id
+  // ==========================================
 
   @Get(':id')
   getOne(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIntPipe)
+    id: number,
+
+    @Req()
+    req: any,
   ) {
-    return this.storiesService.findOne(id);
+    const currentUserId = Number(
+      req.user?.userId ?? req.user?.id,
+    ) || undefined;
+
+    return this.storiesService.findOne(
+      id,
+      currentUserId,
+    );
   }
 
-  // =====================================
+  // ==========================================
   // UPDATE STORY
-  // =====================================
+  // PATCH /stories/:id
+  // ==========================================
 
   @UseGuards(AuthGuard('jwt'))
   @Patch(':id')
   update(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: CreateStoryDto,
-    @Req() req: any,
+    @Param('id', ParseIntPipe)
+    id: number,
+
+    @Body()
+    dto: CreateStoryDto,
+
+    @Req()
+    req: any,
   ) {
+    const userId = this.getUserId(req);
+
     return this.storiesService.update(
       id,
+
       dto,
-      Number(req.user.userId ?? req.user.id),
+
+      userId,
     );
   }
 }

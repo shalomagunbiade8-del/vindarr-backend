@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   NotFoundException,
@@ -21,46 +20,127 @@ import { CreateStoryDto } from './dto/create-story.dto';
 import { User } from '../users/user.entity';
 import { StoryComment } from './story-comment.entity';
 
+interface StorySession {
+  orderedIds: number[];
+  total: number;
+  expiresAt: number;
+}
+
 @Injectable()
 export class StoriesService {
+  private readonly SESSION_TTL = 15 * 60 * 1000;
+  private readonly MAX_SESSIONS = 500;
+
+  private readonly discoverySessions =
+    new Map<string, StorySession>();
+
   constructor(
     @InjectRepository(Story)
-    private storyRepository: Repository<Story>,
+    private readonly storyRepository: Repository<Story>,
 
     @InjectRepository(User)
-    private userRepository: Repository<User>,
+    private readonly userRepository: Repository<User>,
 
     @InjectRepository(StoryComment)
-    private commentRepository: Repository<StoryComment>,
+    private readonly commentRepository: Repository<StoryComment>,
   ) {}
 
   // ==========================================
-  // SESSION RANDOMIZATION HELPERS
+  // SESSION CACHE
   // ==========================================
 
-  /**
-   * Converts a session string into a numeric seed.
-   * The same session string always produces the
-   * same seed.
-   */
+  private cleanExpiredSessions(): void {
+    const now = Date.now();
+
+    for (const [key, session] of this.discoverySessions) {
+      if (session.expiresAt <= now) {
+        this.discoverySessions.delete(key);
+      }
+    }
+
+    while (this.discoverySessions.size > this.MAX_SESSIONS) {
+      const oldestKey =
+        this.discoverySessions.keys().next().value;
+
+      if (!oldestKey) break;
+
+      this.discoverySessions.delete(oldestKey);
+    }
+  }
+
+  private getSessionKey(session: string): string {
+    const clean = String(session || '').trim();
+
+    if (!clean || clean.length > 120) {
+      throw new BadRequestException(
+        'A valid story discovery session is required.',
+      );
+    }
+
+    return clean;
+  }
+
+  private getCachedSession(
+    session: string,
+  ): StorySession | null {
+    this.cleanExpiredSessions();
+
+    const cached = this.discoverySessions.get(session);
+
+    if (!cached) return null;
+
+    if (cached.expiresAt <= Date.now()) {
+      this.discoverySessions.delete(session);
+      return null;
+    }
+
+    // Refresh expiry when the session is used.
+    cached.expiresAt = Date.now() + this.SESSION_TTL;
+
+    // Move the session to the newest position in the Map.
+    this.discoverySessions.delete(session);
+    this.discoverySessions.set(session, cached);
+
+    return cached;
+  }
+
+  private saveSession(
+    session: string,
+    orderedIds: number[],
+  ): StorySession {
+    this.cleanExpiredSessions();
+
+    const cached: StorySession = {
+      orderedIds: [...orderedIds],
+      total: orderedIds.length,
+      expiresAt: Date.now() + this.SESSION_TTL,
+    };
+
+    // Refresh the insertion order.
+    this.discoverySessions.delete(session);
+    this.discoverySessions.set(session, cached);
+
+    this.cleanExpiredSessions();
+
+    return cached;
+  }
+
+  // ==========================================
+  // RANDOMIZATION HELPERS
+  // ==========================================
+
   private createSessionSeed(session: string): number {
     let hash = 2166136261;
 
     for (let i = 0; i < session.length; i++) {
       hash ^= session.charCodeAt(i);
-
       hash = Math.imul(hash, 16777619);
     }
 
     return hash >>> 0;
   }
 
-  /**
-   * Deterministic random generator.
-   * This ensures the same session produces
-   * the same story ordering.
-   */
-  private createRandomGenerator(seed: number) {
+  private createRandomGenerator(seed: number): () => number {
     let state = seed >>> 0;
 
     return () => {
@@ -84,30 +164,17 @@ export class StoriesService {
     };
   }
 
-  /**
-   * Deterministically shuffles an array.
-   */
   private shuffleArray<T>(
     items: T[],
     seed: number,
   ): T[] {
     const result = [...items];
-
     const random = this.createRandomGenerator(seed);
 
-    for (
-      let i = result.length - 1;
-      i > 0;
-      i--
-    ) {
-      const j = Math.floor(
-        random() * (i + 1),
-      );
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
 
-      [
-        result[i],
-        result[j],
-      ] = [
+      [result[i], result[j]] = [
         result[j],
         result[i],
       ];
@@ -116,16 +183,11 @@ export class StoriesService {
     return result;
   }
 
-  /**
-   * Builds a complete discovery sequence.
-   *
-   * Approximately:
-   * 30% recent stories
-   * 70% older stories
-   *
-   * The resulting sequence is stable for
-   * the supplied session.
-   */
+  // ==========================================
+  // BUILD DISCOVERY ORDER
+  // Approximately 30% recent / 70% older
+  // ==========================================
+
   private buildDiscoveryOrder(
     recentIds: number[],
     olderIds: number[],
@@ -139,41 +201,90 @@ export class StoriesService {
       recentIndex < recentIds.length ||
       olderIndex < olderIds.length
     ) {
-      const nextPosition = result.length + 1;
+      const nextRecentRatio =
+        (recentIndex + 1) / (result.length + 1);
 
       const shouldUseRecent =
         recentIndex < recentIds.length &&
         (
           olderIndex >= olderIds.length ||
-          recentIndex + 1 <= nextPosition * 0.3
+          nextRecentRatio <= 0.3
         );
 
       if (shouldUseRecent) {
-        result.push(
-          recentIds[recentIndex],
-        );
-
+        result.push(recentIds[recentIndex]);
         recentIndex++;
-      } else if (
-        olderIndex < olderIds.length
-      ) {
-        result.push(
-          olderIds[olderIndex],
-        );
-
+      } else if (olderIndex < olderIds.length) {
+        result.push(olderIds[olderIndex]);
         olderIndex++;
-      } else if (
-        recentIndex < recentIds.length
-      ) {
-        result.push(
-          recentIds[recentIndex],
-        );
-
+      } else if (recentIndex < recentIds.length) {
+        result.push(recentIds[recentIndex]);
         recentIndex++;
       }
     }
 
     return result;
+  }
+
+  // ==========================================
+  // GENERATE A NEW SESSION ORDER
+  // ==========================================
+
+  private async createDiscoveryOrder(
+    session: string,
+  ): Promise<number[]> {
+    const rawStories = await this.storyRepository
+      .createQueryBuilder('story')
+      .select('story.id', 'id')
+      .addSelect('story.createdAt', 'createdAt')
+      .orderBy('story.id', 'ASC')
+      .getRawMany();
+
+    if (!rawStories.length) {
+      return [];
+    }
+
+    const recentSince = new Date(
+      Date.now() - 3 * 24 * 60 * 60 * 1000,
+    );
+
+    const recentIds: number[] = [];
+    const olderIds: number[] = [];
+
+    for (const item of rawStories) {
+      const id = Number(item.id);
+      const createdAt = new Date(item.createdAt);
+
+      if (!Number.isInteger(id) || id <= 0) {
+        continue;
+      }
+
+      if (
+        !Number.isNaN(createdAt.getTime()) &&
+        createdAt >= recentSince
+      ) {
+        recentIds.push(id);
+      } else {
+        olderIds.push(id);
+      }
+    }
+
+    const seed = this.createSessionSeed(session);
+
+    const shuffledRecent = this.shuffleArray(
+      recentIds,
+      seed ^ 0x12345678,
+    );
+
+    const shuffledOlder = this.shuffleArray(
+      olderIds,
+      seed ^ 0x87654321,
+    );
+
+    return this.buildDiscoveryOrder(
+      shuffledRecent,
+      shuffledOlder,
+    );
   }
 
   // ==========================================
@@ -184,18 +295,21 @@ export class StoriesService {
     story: Story,
     currentUserId?: number,
   ) {
+    const likedBy = Array.isArray(story.likedBy)
+      ? story.likedBy.map(Number)
+      : [];
+
     return {
       id: story.id,
-
       title: story.title,
-
       content: story.content,
 
       imageUrl: story.imageUrl || null,
-
       videoUrl: story.videoUrl || null,
 
-      mediaType: story.mediaType || 'image',
+      mediaType:
+        story.mediaType ||
+        (story.videoUrl ? 'video' : 'image'),
 
       avatar:
         story.avatar ||
@@ -205,13 +319,12 @@ export class StoriesService {
       createdAt: story.createdAt,
 
       author: story.user?.username || 'User',
-
       username: story.user?.username || 'User',
 
-      likesCount: story.likedBy?.length || 0,
+      likesCount: likedBy.length,
 
       isLiked: currentUserId
-        ? story.likedBy?.includes(currentUserId) || false
+        ? likedBy.includes(Number(currentUserId))
         : false,
 
       userId: story.userId,
@@ -227,24 +340,15 @@ export class StoriesService {
     userId: number,
   ) {
     const user = await this.userRepository.findOne({
-      where: {
-        id: userId,
-      },
+      where: { id: userId },
     });
 
     if (!user) {
-      throw new NotFoundException(
-        'User not found.',
-      );
+      throw new NotFoundException('User not found.');
     }
 
-    const title = String(
-      dto.title || '',
-    ).trim();
-
-    const content = String(
-      dto.content || '',
-    ).trim();
+    const title = String(dto.title || '').trim();
+    const content = String(dto.content || '').trim();
 
     if (!title) {
       throw new BadRequestException(
@@ -258,11 +362,8 @@ export class StoriesService {
       );
     }
 
-    const imageUrl: string | null =
-      dto.imageUrl || null;
-
-    const videoUrl: string | null =
-      dto.videoUrl || null;
+    const imageUrl = dto.imageUrl || null;
+    const videoUrl = dto.videoUrl || null;
 
     if (!imageUrl && !videoUrl) {
       throw new BadRequestException(
@@ -281,37 +382,24 @@ export class StoriesService {
 
     const story = this.storyRepository.create({
       title,
-
       content,
-
       imageUrl,
-
       videoUrl,
-
       mediaType,
-
       userId,
-
-      avatar:
-        user.avatar ||
-        'https://i.pravatar.cc/150',
-
+      avatar: user.avatar || 'https://i.pravatar.cc/150',
       likedBy: [],
     });
 
     const savedStory =
       await this.storyRepository.save(story);
 
-    return this.storyRepository.findOne({
-      where: {
-        id: savedStory.id,
-      },
-      relations: ['user'],
-    });
+    return this.findOne(savedStory.id, userId);
   }
 
   // ==========================================
   // GET ALL STORIES
+  // GET /stories
   // SESSION-BASED DISCOVERY
   // ==========================================
 
@@ -319,182 +407,78 @@ export class StoriesService {
     currentUserId?: number,
     page = 1,
     limit = 6,
-    session = 'vindarr-default',
+    session = '',
   ) {
-    page = Math.max(
-      1,
-      Number(page) || 1,
-    );
+    page = Math.max(1, Math.floor(Number(page) || 1));
 
     limit = Math.min(
       30,
-      Math.max(
-        1,
-        Number(limit) || 6,
-      ),
+      Math.max(1, Math.floor(Number(limit) || 6)),
     );
 
-    session = String(
-      session || 'vindarr-default',
-    ).slice(0, 120);
+    const sessionKey = this.getSessionKey(session);
 
-    // ----------------------------------------
-    // GET ALL STORY IDS
-    // ----------------------------------------
+    // Reuse the exact order created for this session.
+    let cached = this.getCachedSession(sessionKey);
 
-    const rawStories = await this.storyRepository
-      .createQueryBuilder('story')
-      .select('story.id', 'id')
-      .addSelect('story.createdAt', 'createdAt')
-      .orderBy('story.id', 'ASC')
-      .getRawMany();
+    if (!cached) {
+      const orderedIds =
+        await this.createDiscoveryOrder(sessionKey);
 
-    const total = rawStories.length;
+      cached = this.saveSession(
+        sessionKey,
+        orderedIds,
+      );
+    }
 
-    if (total === 0) {
+    const orderedIds = cached.orderedIds;
+
+    const skip = (page - 1) * limit;
+
+    const pageIds = orderedIds.slice(
+      skip,
+      skip + limit,
+    );
+
+    if (!pageIds.length) {
       return {
         data: [],
-        total: 0,
+        total: cached.total,
         page,
         limit,
         hasMore: false,
       };
     }
 
-    // ----------------------------------------
-    // RECENT STORY WINDOW
-    // ----------------------------------------
+    const foundStories = await this.storyRepository.find({
+      where: {
+        id: In(pageIds),
+      },
+      relations: ['user'],
+    });
 
-    const recentSince = new Date(
-      Date.now() -
-      3 * 24 * 60 * 60 * 1000,
-    );
-
-    const recentIds: number[] = [];
-
-    const olderIds: number[] = [];
-
-    for (const item of rawStories) {
-      const id = Number(item.id);
-
-      const createdAt = new Date(
-        item.createdAt,
-      );
-
-      if (
-        createdAt >= recentSince
-      ) {
-        recentIds.push(id);
-      } else {
-        olderIds.push(id);
-      }
-    }
-
-    // ----------------------------------------
-    // SESSION SEEDS
-    // ----------------------------------------
-
-    const sessionSeed =
-      this.createSessionSeed(session);
-
-    // Recent and older stories are shuffled
-    // independently.
-
-    const shuffledRecent =
-      this.shuffleArray(
-        recentIds,
-        sessionSeed ^ 0x12345678,
-      );
-
-    const shuffledOlder =
-      this.shuffleArray(
-        olderIds,
-        sessionSeed ^ 0x87654321,
-      );
-
-    // ----------------------------------------
-    // BUILD COMPLETE FEED ORDER
-    // ----------------------------------------
-
-    const orderedIds =
-      this.buildDiscoveryOrder(
-        shuffledRecent,
-        shuffledOlder,
-      );
-
-    // ----------------------------------------
-    // PAGINATION
-    // ----------------------------------------
-
-    const skip =
-      (page - 1) * limit;
-
-    const pageIds =
-      orderedIds.slice(
-        skip,
-        skip + limit,
-      );
-
-    if (pageIds.length === 0) {
-      return {
-        data: [],
-        total,
-        page,
-        limit,
-        hasMore: false,
-      };
-    }
-
-    // ----------------------------------------
-    // FETCH STORIES FOR THIS PAGE
-    // ----------------------------------------
-
-    const stories =
-      await this.storyRepository.find({
-        where: {
-          id: In(pageIds),
-        },
-
-        relations: ['user'],
-      });
-
-    // ----------------------------------------
-    // RESTORE DISCOVERY ORDER
-    // ----------------------------------------
-
-    const storyMap = new Map(
-      stories.map(story => [
-        story.id,
+    const storyMap = new Map<number, Story>(
+      foundStories.map(story => [
+        Number(story.id),
         story,
       ]),
     );
 
+    // Restore the exact session order.
     const orderedStories = pageIds
-      .map(id => storyMap.get(id))
-      .filter(
-        (story): story is Story => !!story,
-      );
-
-    // ----------------------------------------
-    // RESPONSE
-    // ----------------------------------------
+      .map(id => storyMap.get(Number(id)))
+      .filter((story): story is Story => !!story);
 
     return {
-      data: orderedStories.map(
-        story => this.formatStory(
-          story,
-          currentUserId,
-        ),
+      data: orderedStories.map(story =>
+        this.formatStory(story, currentUserId),
       ),
 
-      total,
-
+      total: cached.total,
       page,
-
       limit,
 
-      hasMore:
-        skip + orderedStories.length < total,
+      hasMore: skip + pageIds.length < cached.total,
     };
   }
 
@@ -517,27 +501,18 @@ export class StoriesService {
       );
     }
 
-    page = Math.max(
-      1,
-      Number(page) || 1,
-    );
+    page = Math.max(1, Math.floor(Number(page) || 1));
 
     limit = Math.min(
       30,
-      Math.max(
-        1,
-        Number(limit) || 12,
-      ),
+      Math.max(1, Math.floor(Number(limit) || 12)),
     );
 
-    const skip =
-      (page - 1) * limit;
+    const skip = (page - 1) * limit;
 
     const [stories, total] =
       await this.storyRepository.findAndCount({
-        where: {
-          userId,
-        },
+        where: { userId },
 
         relations: ['user'],
 
@@ -547,26 +522,19 @@ export class StoriesService {
         },
 
         skip,
-
         take: limit,
       });
 
     return {
-      data: stories.map(
-        story => this.formatStory(
-          story,
-          userId,
-        ),
+      data: stories.map(story =>
+        this.formatStory(story, userId),
       ),
 
       total,
-
       page,
-
       limit,
 
-      hasMore:
-        skip + stories.length < total,
+      hasMore: skip + stories.length < total,
     };
   }
 
@@ -579,23 +547,15 @@ export class StoriesService {
     currentUserId?: number,
   ) {
     const story = await this.storyRepository.findOne({
-      where: {
-        id,
-      },
-
+      where: { id },
       relations: ['user'],
     });
 
     if (!story) {
-      throw new NotFoundException(
-        'Story not found.',
-      );
+      throw new NotFoundException('Story not found.');
     }
 
-    return this.formatStory(
-      story,
-      currentUserId,
-    );
+    return this.formatStory(story, currentUserId);
   }
 
   // ==========================================
@@ -607,15 +567,11 @@ export class StoriesService {
     userId: number,
   ) {
     const story = await this.storyRepository.findOne({
-      where: {
-        id,
-      },
+      where: { id },
     });
 
     if (!story) {
-      throw new NotFoundException(
-        'Story not found.',
-      );
+      throw new NotFoundException('Story not found.');
     }
 
     if (Number(story.userId) !== Number(userId)) {
@@ -626,8 +582,16 @@ export class StoriesService {
 
     await this.storyRepository.delete(id);
 
+    // Remove deleted story IDs from cached sessions.
+    for (const cached of this.discoverySessions.values()) {
+      cached.orderedIds =
+        cached.orderedIds.filter(storyId => storyId !== id);
+
+      cached.total = cached.orderedIds.length;
+    }
+
     return {
-      message: 'Story deleted successfully',
+      message: 'Story deleted successfully.',
     };
   }
 
@@ -640,38 +604,27 @@ export class StoriesService {
     userId: number,
   ) {
     const story = await this.storyRepository.findOne({
-      where: {
-        id: storyId,
-      },
+      where: { id: storyId },
     });
 
     if (!story) {
-      throw new NotFoundException(
-        'Story not found.',
-      );
+      throw new NotFoundException('Story not found.');
     }
 
-    if (!story.likedBy) {
-      story.likedBy = [];
-    }
+    const likedBy = Array.isArray(story.likedBy)
+      ? story.likedBy.map(Number)
+      : [];
 
-    const alreadyLiked =
-      story.likedBy.includes(userId);
+    const alreadyLiked = likedBy.includes(Number(userId));
 
-    if (alreadyLiked) {
-      story.likedBy =
-        story.likedBy.filter(
-          id => id !== userId,
-        );
-    } else {
-      story.likedBy.push(userId);
-    }
+    story.likedBy = alreadyLiked
+      ? likedBy.filter(id => id !== Number(userId))
+      : [...likedBy, Number(userId)];
 
     await this.storyRepository.save(story);
 
     return {
       liked: !alreadyLiked,
-
       likesCount: story.likedBy.length,
     };
   }
@@ -681,9 +634,7 @@ export class StoriesService {
   // ==========================================
 
   async search(query: string) {
-    const cleanQuery = String(
-      query || '',
-    ).trim();
+    const cleanQuery = String(query || '').trim();
 
     if (!cleanQuery) {
       return [];
@@ -709,30 +660,27 @@ export class StoriesService {
       take: 20,
     });
 
-    return stories.map(
-      story => this.formatStory(story),
+    return stories.map(story =>
+      this.formatStory(story),
     );
   }
 
   // ==========================================
   // UPDATE STORY
+  // PATCH /stories/:id
   // ==========================================
 
   async update(
     id: number,
-    dto: CreateStoryDto,
+    dto: Partial<CreateStoryDto>,
     userId: number,
   ) {
     const story = await this.storyRepository.findOne({
-      where: {
-        id,
-      },
+      where: { id },
     });
 
     if (!story) {
-      throw new NotFoundException(
-        'Story not found.',
-      );
+      throw new NotFoundException('Story not found.');
     }
 
     if (Number(story.userId) !== Number(userId)) {
@@ -741,14 +689,8 @@ export class StoriesService {
       );
     }
 
-    // ----------------------------------------
-    // UPDATE TITLE
-    // ----------------------------------------
-
     if (dto.title !== undefined) {
-      const title = String(
-        dto.title,
-      ).trim();
+      const title = String(dto.title).trim();
 
       if (!title) {
         throw new BadRequestException(
@@ -759,14 +701,8 @@ export class StoriesService {
       story.title = title;
     }
 
-    // ----------------------------------------
-    // UPDATE CONTENT
-    // ----------------------------------------
-
     if (dto.content !== undefined) {
-      const content = String(
-        dto.content,
-      ).trim();
+      const content = String(dto.content).trim();
 
       if (!content) {
         throw new BadRequestException(
@@ -777,78 +713,32 @@ export class StoriesService {
       story.content = content;
     }
 
-    // ----------------------------------------
-    // UPDATE MEDIA URLS
-    // ----------------------------------------
-
     if (dto.imageUrl !== undefined) {
-      story.imageUrl =
-        dto.imageUrl || null;
+      story.imageUrl = dto.imageUrl || null;
     }
 
     if (dto.videoUrl !== undefined) {
-      story.videoUrl =
-        dto.videoUrl || null;
+      story.videoUrl = dto.videoUrl || null;
     }
 
-    // ----------------------------------------
-    // UPDATE MEDIA TYPE
-    // ----------------------------------------
-
-    if (dto.mediaType !== undefined) {
-      story.mediaType = dto.mediaType;
-    } else if (dto.videoUrl) {
-      story.mediaType = 'video';
-    } else if (dto.imageUrl) {
-      story.mediaType = 'image';
-    }
-
-    // ----------------------------------------
-    // VALIDATE MEDIA
-    // ----------------------------------------
-
-    if (
-      story.imageUrl &&
-      story.videoUrl
-    ) {
+    if (story.imageUrl && story.videoUrl) {
       throw new BadRequestException(
         'A story can contain either an image or a video, not both.',
       );
     }
 
-    if (
-      !story.imageUrl &&
-      !story.videoUrl
-    ) {
+    if (!story.imageUrl && !story.videoUrl) {
       throw new BadRequestException(
         'A story must contain an image or video.',
       );
     }
 
-    if (
-      story.videoUrl &&
-      story.mediaType !== 'video'
-    ) {
-      story.mediaType = 'video';
-    }
+    // Keep the media type consistent with the saved media.
+    story.mediaType = story.videoUrl ? 'video' : 'image';
 
-    if (
-      story.imageUrl &&
-      story.mediaType !== 'image'
-    ) {
-      story.mediaType = 'image';
-    }
+    await this.storyRepository.save(story);
 
-    const updatedStory =
-      await this.storyRepository.save(story);
-
-    return this.storyRepository.findOne({
-      where: {
-        id: updatedStory.id,
-      },
-
-      relations: ['user'],
-    });
+    return this.findOne(id, userId);
   }
 
   // ==========================================
@@ -861,32 +751,22 @@ export class StoriesService {
     userId: number,
   ) {
     const story = await this.storyRepository.findOne({
-      where: {
-        id: storyId,
-      },
+      where: { id: storyId },
     });
 
     if (!story) {
-      throw new NotFoundException(
-        'Story not found.',
-      );
+      throw new NotFoundException('Story not found.');
     }
 
     const user = await this.userRepository.findOne({
-      where: {
-        id: userId,
-      },
+      where: { id: userId },
     });
 
     if (!user) {
-      throw new NotFoundException(
-        'User not found.',
-      );
+      throw new NotFoundException('User not found.');
     }
 
-    const cleanContent = String(
-      content || '',
-    ).trim();
+    const cleanContent = String(content || '').trim();
 
     if (!cleanContent) {
       throw new BadRequestException(
@@ -894,14 +774,11 @@ export class StoriesService {
       );
     }
 
-    const comment =
-      this.commentRepository.create({
-        content: cleanContent,
-
-        story,
-
-        user,
-      });
+    const comment = this.commentRepository.create({
+      content: cleanContent,
+      story,
+      user,
+    });
 
     return this.commentRepository.save(comment);
   }
@@ -912,15 +789,11 @@ export class StoriesService {
 
   async getComments(storyId: number) {
     const story = await this.storyRepository.findOne({
-      where: {
-        id: storyId,
-      },
+      where: { id: storyId },
     });
 
     if (!story) {
-      throw new NotFoundException(
-        'Story not found.',
-      );
+      throw new NotFoundException('Story not found.');
     }
 
     return this.commentRepository.find({

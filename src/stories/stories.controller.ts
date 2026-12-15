@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -14,6 +13,8 @@ import {
   Query,
   BadRequestException,
   ParseIntPipe,
+  UnauthorizedException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 
 import { AuthGuard } from '@nestjs/passport';
@@ -36,11 +37,8 @@ import * as streamifier from 'streamifier';
 // UPLOAD LIMITS
 // ==========================================
 
-const MAX_IMAGE_SIZE =
-  10 * 1024 * 1024;
-
-const MAX_VIDEO_SIZE =
-  100 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
+const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
 
 // ==========================================
 // UPLOAD TYPES
@@ -59,6 +57,32 @@ interface StoryUploadFields {
   image?: UploadedStoryFile[];
   video?: UploadedStoryFile[];
 }
+
+// ==========================================
+// OPTIONAL JWT GUARD
+// Allows public browsing while recognizing
+// a valid logged-in user when a token exists.
+// ==========================================
+
+class OptionalJwtAuthGuard extends AuthGuard('jwt') {
+  handleRequest(
+    err: any,
+    user: any,
+    _info: any,
+  ) {
+    // Public browsing should continue even if
+    // no token was supplied or a token is invalid.
+    if (err || !user) {
+      return null;
+    }
+
+    return user;
+  }
+}
+
+// ==========================================
+// STORIES CONTROLLER
+// ==========================================
 
 @Controller('stories')
 export class StoriesController {
@@ -79,8 +103,8 @@ export class StoriesController {
       !Number.isInteger(userId) ||
       userId <= 0
     ) {
-      throw new BadRequestException(
-        'Your login session could not be verified.',
+      throw new UnauthorizedException(
+        'Your login session could not be verified. Please log in again.',
       );
     }
 
@@ -96,42 +120,46 @@ export class StoriesController {
     mediaType: 'image' | 'video',
   ): Promise<string> {
     const resourceType =
-      mediaType === 'video'
-        ? 'video'
-        : 'image';
+      mediaType === 'video' ? 'video' : 'image';
 
-    const result: any = await new Promise(
-      (resolve, reject) => {
-        const uploadStream =
-          cloudinary.uploader.upload_stream(
-            {
-              resource_type: resourceType,
+    try {
+      const result: any = await new Promise(
+        (resolve, reject) => {
+          const uploadStream =
+            cloudinary.uploader.upload_stream(
+              {
+                resource_type: resourceType,
+                folder: 'vindarr_stories',
+              },
 
-              folder: 'vindarr_stories',
-            },
+              (error, uploadedResult) => {
+                if (error) {
+                  return reject(error);
+                }
 
-            (error, uploadedResult) => {
-              if (error) {
-                return reject(error);
-              }
+                resolve(uploadedResult);
+              },
+            );
 
-              resolve(uploadedResult);
-            },
-          );
+          streamifier
+            .createReadStream(file.buffer)
+            .pipe(uploadStream);
+        },
+      );
 
-        streamifier
-          .createReadStream(file.buffer)
-          .pipe(uploadStream);
-      },
-    );
+      if (!result?.secure_url) {
+        throw new Error('Cloudinary did not return a secure URL.');
+      }
 
-    if (!result?.secure_url) {
-      throw new BadRequestException(
-        'Story media upload failed.',
+      return result.secure_url;
+
+    } catch (error) {
+      console.error('Story media upload failed:', error);
+
+      throw new InternalServerErrorException(
+        'Unable to upload story media. Please try again.',
       );
     }
-
-    return result.secure_url;
   }
 
   // ==========================================
@@ -153,11 +181,12 @@ export class StoriesController {
           maxCount: 1,
         },
       ],
-
       {
         storage: memoryStorage(),
 
         limits: {
+          // Multer applies one limit to all fields.
+          // The image-specific limit is checked below.
           fileSize: MAX_VIDEO_SIZE,
           files: 1,
         },
@@ -197,15 +226,26 @@ export class StoriesController {
     @Req()
     req: any,
   ) {
-    const imageFile =
-      files?.image?.[0];
+    // Validate identity before uploading media.
+    const userId = this.getUserId(req);
 
-    const videoFile =
-      files?.video?.[0];
+    const title = String(dto?.title || '').trim();
+    const content = String(dto?.content || '').trim();
 
-    // ----------------------------------------
-    // VALIDATE UPLOAD
-    // ----------------------------------------
+    if (!title) {
+      throw new BadRequestException(
+        'Story title is required.',
+      );
+    }
+
+    if (!content) {
+      throw new BadRequestException(
+        'Story content is required.',
+      );
+    }
+
+    const imageFile = files?.image?.[0];
+    const videoFile = files?.video?.[0];
 
     if (imageFile && videoFile) {
       throw new BadRequestException(
@@ -220,7 +260,6 @@ export class StoriesController {
     }
 
     let imageUrl: string | undefined;
-
     let videoUrl: string | undefined;
 
     let mediaType: 'image' | 'video';
@@ -230,9 +269,7 @@ export class StoriesController {
     // ----------------------------------------
 
     if (imageFile) {
-      if (
-        imageFile.size > MAX_IMAGE_SIZE
-      ) {
+      if (imageFile.size > MAX_IMAGE_SIZE) {
         throw new BadRequestException(
           'Images must not exceed 10 MB.',
         );
@@ -240,11 +277,10 @@ export class StoriesController {
 
       mediaType = 'image';
 
-      imageUrl =
-        await this.uploadToCloudinary(
-          imageFile,
-          'image',
-        );
+      imageUrl = await this.uploadToCloudinary(
+        imageFile,
+        'image',
+      );
     }
 
     // ----------------------------------------
@@ -258,9 +294,7 @@ export class StoriesController {
         );
       }
 
-      if (
-        videoFile.size > MAX_VIDEO_SIZE
-      ) {
+      if (videoFile.size > MAX_VIDEO_SIZE) {
         throw new BadRequestException(
           'Videos must not exceed 100 MB.',
         );
@@ -268,18 +302,11 @@ export class StoriesController {
 
       mediaType = 'video';
 
-      videoUrl =
-        await this.uploadToCloudinary(
-          videoFile,
-          'video',
-        );
+      videoUrl = await this.uploadToCloudinary(
+        videoFile,
+        'video',
+      );
     }
-
-    // ----------------------------------------
-    // AUTHENTICATED USER
-    // ----------------------------------------
-
-    const userId = this.getUserId(req);
 
     // ----------------------------------------
     // SAVE STORY
@@ -288,14 +315,12 @@ export class StoriesController {
     return this.storiesService.create(
       {
         ...dto,
-
+        title,
+        content,
         imageUrl,
-
         videoUrl,
-
         mediaType,
       },
-
       userId,
     );
   }
@@ -303,9 +328,11 @@ export class StoriesController {
   // ==========================================
   // GET ALL STORIES
   // GET /stories
+  // Public endpoint with optional JWT identity
   // ==========================================
 
   @Get()
+  @UseGuards(OptionalJwtAuthGuard)
   async findAll(
     @Req() req: any,
 
@@ -316,19 +343,24 @@ export class StoriesController {
     limit = '6',
 
     @Query('session')
-    session = 'vindarr-default',
+    session = '',
   ) {
     const currentUserId = Number(
       req.user?.userId ?? req.user?.id,
     ) || undefined;
 
+    // The frontend should send the same unique
+    // session value on every pagination request.
+    if (!session || session.length > 120) {
+      throw new BadRequestException(
+        'A valid story discovery session is required.',
+      );
+    }
+
     return this.storiesService.findAll(
       currentUserId,
-
       Number(page),
-
       Number(limit),
-
       session,
     );
   }
@@ -353,9 +385,7 @@ export class StoriesController {
 
     return this.storiesService.findMine(
       userId,
-
       Number(page),
-
       Number(limit),
     );
   }
@@ -402,7 +432,7 @@ export class StoriesController {
 
   @UseGuards(AuthGuard('jwt'))
   @Post(':id/like')
-  toggleLike(
+  async toggleLike(
     @Param('id', ParseIntPipe)
     id: number,
 
@@ -424,7 +454,7 @@ export class StoriesController {
 
   @UseGuards(AuthGuard('jwt'))
   @Post(':id/comments')
-  addComment(
+  async addComment(
     @Param('id', ParseIntPipe)
     id: number,
 
@@ -438,9 +468,7 @@ export class StoriesController {
 
     return this.storiesService.addComment(
       id,
-
       body?.content,
-
       userId,
     );
   }
@@ -451,7 +479,7 @@ export class StoriesController {
   // ==========================================
 
   @Get(':id/comments')
-  getComments(
+  async getComments(
     @Param('id', ParseIntPipe)
     id: number,
   ) {
@@ -464,7 +492,8 @@ export class StoriesController {
   // ==========================================
 
   @Get(':id')
-  getOne(
+  @UseGuards(OptionalJwtAuthGuard)
+  async getOne(
     @Param('id', ParseIntPipe)
     id: number,
 
@@ -488,12 +517,12 @@ export class StoriesController {
 
   @UseGuards(AuthGuard('jwt'))
   @Patch(':id')
-  update(
+  async update(
     @Param('id', ParseIntPipe)
     id: number,
 
     @Body()
-    dto: CreateStoryDto,
+    dto: Partial<CreateStoryDto>,
 
     @Req()
     req: any,
@@ -502,9 +531,7 @@ export class StoriesController {
 
     return this.storiesService.update(
       id,
-
       dto,
-
       userId,
     );
   }

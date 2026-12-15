@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Delete,
   Param,
   UseGuards,
@@ -49,9 +50,27 @@ export class JobsController {
     private readonly jobsService: JobsService,
   ) {}
 
-  // =====================================
+  // =====================================================
+  // AUTHENTICATED USER ID
+  // =====================================================
+
+  private getUserId(req: any): number {
+    const userId = Number(
+      req.user?.userId ?? req.user?.id,
+    );
+
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException(
+        'Your login session could not be verified.',
+      );
+    }
+
+    return userId;
+  }
+
+  // =====================================================
   // CLOUDINARY UPLOAD
-  // =====================================
+  // =====================================================
 
   private async uploadToCloudinary(
     file: UploadedJobFile,
@@ -63,7 +82,7 @@ export class JobsController {
       .slice(0, 120);
 
     const publicId = resourceType === 'raw'
-      ? `${Date.now()}_${originalName.replace(/\.pdf$/i, '')}.pdf`
+      ? `${Date.now()}_${originalName.replace(/\.pdf$/i, '')}`
       : undefined;
 
     const result: any = await new Promise(
@@ -75,7 +94,10 @@ export class JobsController {
             ...(publicId ? { public_id: publicId } : {}),
           },
           (error, uploadedResult) => {
-            if (error) return reject(error);
+            if (error) {
+              return reject(error);
+            }
+
             resolve(uploadedResult);
           },
         );
@@ -93,9 +115,9 @@ export class JobsController {
     return result.secure_url;
   }
 
-  // =====================================
+  // =====================================================
   // CREATE JOB OR TALENT POST
-  // =====================================
+  // =====================================================
 
   @Post()
   @UseGuards(AuthGuard('jwt'))
@@ -113,11 +135,15 @@ export class JobsController {
         },
         fileFilter: (_req, file, callback) => {
           const isVideo = file.mimetype?.startsWith('video/');
-          const isPdf = file.mimetype === 'application/pdf';
+          const isPdf =
+            file.mimetype === 'application/pdf' ||
+            file.originalname?.toLowerCase().endsWith('.pdf');
 
           if (file.fieldname === 'video' && !isVideo) {
             return callback(
-              new BadRequestException('Only video files are accepted in the video field.'),
+              new BadRequestException(
+                'Only video files are accepted in the video field.',
+              ),
               false,
             );
           }
@@ -162,20 +188,18 @@ export class JobsController {
     }
 
     if (dto.postType === 'talent' && !cvFile) {
-      throw new BadRequestException('Please attach your CV in PDF format.');
+      throw new BadRequestException(
+        'Please attach your CV in PDF format.',
+      );
     }
 
     if (dto.postType === 'job' && cvFile) {
-      throw new BadRequestException('A CV should only be attached to a talent post.');
+      throw new BadRequestException(
+        'A CV should only be attached to a talent post.',
+      );
     }
 
-    const userId = Number(
-      req.user?.userId ?? req.user?.id,
-    );
-
-    if (!Number.isInteger(userId) || userId <= 0) {
-      throw new BadRequestException('Your login session could not be verified.');
-    }
+    const userId = this.getUserId(req);
 
     const videoUrl = await this.uploadToCloudinary(
       videoFile,
@@ -202,26 +226,23 @@ export class JobsController {
     );
   }
 
-  // =====================================
-  // GET FEED
-  // =====================================
+  // =====================================================
+  // MY POSTS
+  // GET /jobs/mine
+  // =====================================================
 
-  @Get()
-  findAll(
-    @Query('page') page = '1',
-    @Query('limit') limit = '8',
-    @Query('type') type = 'all',
-  ) {
-    return this.jobsService.findAll(
-      Number(page),
-      Number(limit),
-      type,
+  @Get('mine')
+  @UseGuards(AuthGuard('jwt'))
+  findMine(@Req() req: any) {
+    return this.jobsService.findMine(
+      this.getUserId(req),
     );
   }
 
-  // =====================================
+  // =====================================================
   // SEARCH
-  // =====================================
+  // GET /jobs/search?q=...&type=...
+  // =====================================================
 
   @Get('search')
   search(
@@ -231,30 +252,71 @@ export class JobsController {
     return this.jobsService.search(q, type);
   }
 
-  // =====================================
-  // GET ONE
-  // =====================================
+  // =====================================================
+  // SESSION-BASED FEED
+  // GET /jobs?page=1&limit=8&type=all&session=...
+  // =====================================================
 
-  @Get(':id')
-  findOne(
-    @Param('id', ParseIntPipe) id: number,
+  @Get()
+  findAll(
+    @Query('page') page = '1',
+    @Query('limit') limit = '8',
+    @Query('type') type = 'all',
+    @Query('session') session = '',
   ) {
-    return this.jobsService.findOne(id);
+    return this.jobsService.findAll(
+      Number(page),
+      Number(limit),
+      type,
+      session,
+    );
   }
 
-  // =====================================
-  // DELETE
-  // =====================================
+  // =====================================================
+  // EDIT POST
+  // PATCH /jobs/:id
+  // =====================================================
 
+  @Patch(':id')
   @UseGuards(AuthGuard('jwt'))
+  updatePost(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: Partial<CreateJobDto>,
+    @Req() req: any,
+  ) {
+    return this.jobsService.updatePost(
+      id,
+      this.getUserId(req),
+      dto,
+    );
+  }
+
+  // =====================================================
+  // DELETE POST
+  // DELETE /jobs/:id
+  // =====================================================
+
   @Delete(':id')
+  @UseGuards(AuthGuard('jwt'))
   deletePost(
     @Param('id', ParseIntPipe) id: number,
     @Req() req: any,
   ) {
     return this.jobsService.deletePost(
       id,
-      Number(req.user.userId ?? req.user.id),
+      this.getUserId(req),
     );
+  }
+
+  // =====================================================
+  // GET ONE POST
+  // GET /jobs/:id
+  // =====================================================
+
+  @Get(':id')
+  findOne(
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.jobsService.findOne(id);
   }
 }

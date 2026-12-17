@@ -1,3 +1,4 @@
+
 import {
   Controller,
   Post,
@@ -6,26 +7,23 @@ import {
   Param,
   Request,
   UseGuards,
+  Delete,
+  ParseIntPipe,
 } from '@nestjs/common';
 
 import { AuthGuard } from '@nestjs/passport';
 
 import { CommentsService } from './comments.service';
-
 import { CreateCommentDto } from './dto/create-comment.dto';
-
 
 @Controller('comments')
 export class CommentsController {
-
   constructor(
-    private readonly commentsService:
-      CommentsService,
+    private readonly commentsService: CommentsService,
   ) {}
 
-
   // =====================================
-  // CREATE COMMENT / REPLY
+  // CREATE COMMENT OR REPLY
   // =====================================
 
   @UseGuards(AuthGuard('jwt'))
@@ -34,44 +32,51 @@ export class CommentsController {
     @Body() dto: CreateCommentDto,
     @Request() req,
   ) {
-
     return this.commentsService.create(
       dto,
       req.user,
     );
-
   }
 
-
   // =====================================
-  // VIDEO COMMENTS
+  // GET VIDEO COMMENTS
   // =====================================
 
   @Get('video/:videoId')
   getVideoComments(
-    @Param('videoId') videoId: string,
+    @Param('videoId', ParseIntPipe) videoId: number,
   ) {
-
     return this.commentsService.getVideoComments(
-      Number(videoId),
+      videoId,
     );
-
   }
 
-
   // =====================================
-  // STORY COMMENTS
+  // GET STORY COMMENTS
   // =====================================
 
   @Get('story/:storyId')
   getStoryComments(
-    @Param('storyId') storyId: string,
+    @Param('storyId', ParseIntPipe) storyId: number,
   ) {
-
     return this.commentsService.getStoryComments(
-      Number(storyId),
+      storyId,
     );
-
   }
 
+  // =====================================
+  // DELETE OWN COMMENT
+  // =====================================
+
+  @UseGuards(AuthGuard('jwt'))
+  @Delete(':commentId')
+  deleteComment(
+    @Param('commentId', ParseIntPipe) commentId: number,
+    @Request() req,
+  ) {
+    return this.commentsService.remove(
+      commentId,
+      req.user,
+    );
+  }
 }

@@ -1,3 +1,4 @@
+
 import {
   Entity,
   PrimaryGeneratedColumn,
@@ -12,32 +13,33 @@ import { Story } from '../stories/story.entity';
 
 @Entity()
 export class Comment {
-
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
+  @Column({ type: 'text' })
   text: string;
 
-  @Column({ default: 0 })
+  @Column({ type: 'int', default: 0 })
   time: number;
 
-  @Column({ nullable: true })
-  parentId?: number;
+  // A reply points to the comment it directly replies to.
+  // This supports multiple levels of nested replies.
+  @Column({ type: 'int', nullable: true })
+  parentId?: number | null;
 
-  // =========================
-  // AUTHOR
-  // =========================
+  // Soft deletion preserves the conversation when a comment
+  // has replies belonging to other users.
+  @Column({ type: 'boolean', default: false })
+  isDeleted: boolean;
 
   @ManyToOne(
     () => User,
     user => user.comments,
+    {
+      nullable: false,
+    },
   )
   author: User;
-
-  // =========================
-  // VIDEO COMMENT
-  // =========================
 
   @ManyToOne(
     () => Video,
@@ -49,10 +51,6 @@ export class Comment {
   )
   video?: Video;
 
-  // =========================
-  // STORY COMMENT
-  // =========================
-
   @ManyToOne(
     () => Story,
     {
@@ -63,6 +61,5 @@ export class Comment {
   story?: Story;
 
   @CreateDateColumn()
-createdAt: Date;
-
+  createdAt: Date;
 }

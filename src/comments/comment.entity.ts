@@ -23,12 +23,11 @@ export class Comment {
   time: number;
 
   // A reply points to the comment it directly replies to.
-  // This supports multiple levels of nested replies.
+  // Supports nested comment threads.
   @Column({ type: 'int', nullable: true })
   parentId?: number | null;
 
-  // Soft deletion preserves the conversation when a comment
-  // has replies belonging to other users.
+  // Soft deletion preserves replies when a comment is deleted.
   @Column({ type: 'boolean', default: false })
   isDeleted: boolean;
 
@@ -62,6 +61,4 @@ export class Comment {
 
   @CreateDateColumn()
   createdAt: Date;
-}
-
 }

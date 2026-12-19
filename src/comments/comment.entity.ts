@@ -16,8 +16,12 @@ export class Comment {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column({ type: 'text' })
-  text: string;
+  // Nullable to remain compatible with existing database records.
+  @Column({
+    type: 'text',
+    nullable: true,
+  })
+  text: string | null;
 
   @Column({ type: 'int', default: 0 })
   time: number;

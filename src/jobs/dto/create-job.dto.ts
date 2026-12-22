@@ -1,4 +1,3 @@
-
 import {
   IsEmail,
   IsIn,
@@ -47,4 +46,9 @@ export class CreateJobDto {
   @IsString()
   @MaxLength(2000)
   skills?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  website?: string;
 }

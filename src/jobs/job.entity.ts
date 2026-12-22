@@ -1,4 +1,3 @@
-
 import {
   Entity,
   PrimaryGeneratedColumn,
@@ -37,7 +36,6 @@ export class Job {
   })
   description: string;
 
-  // Company name for jobs; optional organization for talent.
   @Column({
     type: 'varchar',
     length: 180,
@@ -72,16 +70,38 @@ export class Job {
   email: string;
 
   @Column({
+    type: 'varchar',
+    length: 2048,
+    nullable: true,
+  })
+  website: string | null;
+
+  @Column({
     type: 'text',
   })
   videoUrl: string;
 
-  // Talent CV. Null for job listings.
+  /**
+   * Legacy field.
+   * Older CVs may still have a public Cloudinary URL here.
+   * New uploads must use cvPublicId instead.
+   */
   @Column({
     type: 'text',
     nullable: true,
   })
   cvUrl: string | null;
+
+  /**
+   * Cloudinary public ID for authenticated raw PDF delivery.
+   * This is not a public URL.
+   */
+  @Column({
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+  })
+  cvPublicId: string | null;
 
   @Column({
     type: 'varchar',
@@ -90,7 +110,6 @@ export class Job {
   })
   cvOriginalName: string | null;
 
-  // Optional comma-separated skills.
   @Column({
     type: 'text',
     nullable: true,

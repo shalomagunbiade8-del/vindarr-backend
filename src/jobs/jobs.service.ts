@@ -1,13 +1,13 @@
-
 import {
   Injectable,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  GoneException,
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, ILike, In } from 'typeorm';
+import { Repository, In } from 'typeorm';
 
 import { Job, JobPostType } from './job.entity';
 import { CreateJobDto } from './dto/create-job.dto';
@@ -38,7 +38,7 @@ export class JobsService {
   // GENERAL HELPERS
   // =====================================================
 
-  private cleanSessionCache() {
+  private cleanSessionCache(): void {
     const now = Date.now();
 
     for (const [key, value] of this.sessionCache.entries()) {
@@ -59,21 +59,61 @@ export class JobsService {
   private validateSessionId(sessionId: string): string {
     const clean = String(sessionId || '').trim();
 
-    if (!clean || clean.length < 8 || clean.length > 128) {
-      throw new BadRequestException('A valid discovery session is required.');
-    }
-
-    if (!/^[a-zA-Z0-9_-]+$/.test(clean)) {
+    if (
+      !clean ||
+      clean.length < 8 ||
+      clean.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(clean)
+    ) {
       throw new BadRequestException('Invalid discovery session.');
     }
 
     return clean;
   }
 
-  /**
-   * Deterministic pseudo-random generator.
-   * The same session and post group produce the same order.
-   */
+  private normalizePostType(value: string): string {
+    const type = String(value || 'all').trim().toLowerCase();
+
+    if (!['all', 'job', 'talent'].includes(type)) {
+      throw new BadRequestException('Invalid post type.');
+    }
+
+    return type;
+  }
+
+  private normalizeWebsite(value?: string | null): string | null {
+    const input = String(value || '').trim();
+
+    if (!input) return null;
+
+    if (input.length > 2048) {
+      throw new BadRequestException('Website URL is too long.');
+    }
+
+    const candidate = /^https?:\/\//i.test(input)
+      ? input
+      : `https://${input}`;
+
+    let parsed: URL;
+
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new BadRequestException('Enter a valid website URL.');
+    }
+
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new BadRequestException('Enter a valid website URL.');
+    }
+
+    return parsed.toString();
+  }
+
   private createSeededRandom(seedText: string): () => number {
     let seed = 2166136261;
 
@@ -100,7 +140,6 @@ export class JobsService {
 
     for (let i = result.length - 1; i > 0; i--) {
       const j = Math.floor(random() * (i + 1));
-
       [result[i], result[j]] = [result[j], result[i]];
     }
 
@@ -108,9 +147,8 @@ export class JobsService {
   }
 
   /**
-   * Interleaves recent and older posts using a weighted schedule.
-   * The target distribution is approximately 30% recent and 70% older.
-   * If one group runs out, the remaining group fills the feed.
+   * Interleaves recent and older posts using an approximately
+   * 30% recent / 70% older distribution.
    */
   private buildDiscoveryOrder(
     posts: Job[],
@@ -168,16 +206,11 @@ export class JobsService {
         continue;
       }
 
-      const totalSelected = recentIndex + olderIndex;
-
-      const nextRecentRatio =
-        (recentIndex + 1) / 0.3;
-
-      const nextOlderRatio =
-        (olderIndex + 1) / 0.7;
+      const nextRecentRatio = (recentIndex + 1) / 0.3;
+      const nextOlderRatio = (olderIndex + 1) / 0.7;
 
       if (
-        totalSelected === 0 ||
+        recentIndex + olderIndex === 0 ||
         nextRecentRatio < nextOlderRatio
       ) {
         ordered.push(shuffledRecent[recentIndex++]);
@@ -196,13 +229,10 @@ export class JobsService {
     this.cleanSessionCache();
 
     const cleanSession = this.validateSessionId(sessionId);
-
     const cacheKey = `${cleanSession}:${postType}`;
-
     const cached = this.sessionCache.get(cacheKey);
 
     if (cached && cached.expiresAt > Date.now()) {
-      // Refresh the entry's position in the Map for simple LRU behaviour.
       this.sessionCache.delete(cacheKey);
 
       this.sessionCache.set(cacheKey, {
@@ -240,6 +270,10 @@ export class JobsService {
     return ids;
   }
 
+  /**
+   * Never return a Cloudinary CV URL to the public frontend.
+   * CV access is provided through the authenticated controller route.
+   */
   private formatPost(post: Job, user?: User) {
     return {
       id: post.id,
@@ -251,17 +285,27 @@ export class JobsService {
       salary: post.salary,
       employmentType: post.employmentType,
       email: post.email,
+      website: post.website,
       videoUrl: post.videoUrl,
-      cvUrl: post.cvUrl,
-      cvOriginalName: post.cvOriginalName,
+
+      hasCv: post.postType === 'talent'
+        ? Boolean(post.cvPublicId || post.cvUrl)
+        : false,
+
+      cvOriginalName: post.cvOriginalName || null,
+
       skills: post.skills,
       userId: post.userId,
-      username: user?.username || post.user?.username || 'Vindarr member',
+      username:
+        user?.username ||
+        post.user?.username ||
+        'Vindarr member',
       avatar:
         user?.avatar ||
         post.user?.avatar ||
         'https://i.pravatar.cc/150',
       createdAt: post.createdAt,
+      updatedAt: post.updatedAt,
     };
   }
 
@@ -278,10 +322,37 @@ export class JobsService {
     return post;
   }
 
-  private assertOwner(post: Job, userId: number) {
+  private assertOwner(post: Job, userId: number): void {
     if (Number(post.userId) !== Number(userId)) {
       throw new ForbiddenException('You cannot manage this post.');
     }
+  }
+
+  // =====================================================
+  // PROTECTED CV METADATA
+  // =====================================================
+
+  async getCvForViewer(id: number) {
+    const post = await this.getPostOrFail(id);
+
+    if (post.postType !== 'talent') {
+      throw new NotFoundException('This post does not have a CV.');
+    }
+
+    if (!post.cvPublicId) {
+      if (post.cvUrl) {
+        throw new GoneException(
+          'This CV was uploaded using the old public storage method. The owner must upload it again to enable protected viewing.',
+        );
+      }
+
+      throw new NotFoundException('CV not found.');
+    }
+
+    return {
+      publicId: post.cvPublicId,
+      originalName: post.cvOriginalName || `vindarr-cv-${post.id}.pdf`,
+    };
   }
 
   // =====================================================
@@ -292,7 +363,7 @@ export class JobsService {
     dto: CreateJobDto,
     userId: number,
     videoUrl: string,
-    cvUrl?: string | null,
+    cvPublicId?: string | null,
     cvOriginalName?: string | null,
   ) {
     const user = await this.userRepository.findOne({
@@ -304,15 +375,14 @@ export class JobsService {
     }
 
     const rawPostType = String(dto.postType || '')
-  .trim()
-  .toLowerCase();
+      .trim()
+      .toLowerCase();
 
-if (rawPostType !== 'job' && rawPostType !== 'talent') {
-  throw new BadRequestException('Invalid post type.');
-}
+    if (rawPostType !== 'job' && rawPostType !== 'talent') {
+      throw new BadRequestException('Invalid post type.');
+    }
 
-const postType: JobPostType = rawPostType;
-
+    const postType: JobPostType = rawPostType;
     const title = String(dto.title || '').trim();
     const description = String(dto.description || '').trim();
     const email = String(dto.email || '').trim().toLowerCase();
@@ -321,8 +391,16 @@ const postType: JobPostType = rawPostType;
       throw new BadRequestException('Title is required.');
     }
 
+    if (title.length > 180) {
+      throw new BadRequestException('Title is too long.');
+    }
+
     if (!description) {
       throw new BadRequestException('Description is required.');
+    }
+
+    if (description.length > 10000) {
+      throw new BadRequestException('Description is too long.');
     }
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -335,13 +413,13 @@ const postType: JobPostType = rawPostType;
       );
     }
 
-    if (postType === 'talent' && !cvUrl) {
+    if (postType === 'talent' && !cvPublicId) {
       throw new BadRequestException(
         'A PDF CV is required for talent posts.',
       );
     }
 
-    if (postType === 'job' && cvUrl) {
+    if (postType === 'job' && cvPublicId) {
       throw new BadRequestException(
         'Job listings cannot contain a talent CV.',
       );
@@ -354,21 +432,25 @@ const postType: JobPostType = rawPostType;
       email,
       videoUrl,
 
-      organization: dto.organization?.trim() || null,
-      location: dto.location?.trim() || null,
-      salary: dto.salary?.trim() || null,
-      employmentType: dto.employmentType?.trim() || null,
-      skills: dto.skills?.trim() || null,
+      organization: String(dto.organization || '').trim() || null,
+      location: String(dto.location || '').trim() || null,
+      salary: String(dto.salary || '').trim() || null,
+      employmentType: String(dto.employmentType || '').trim() || null,
+      skills: String(dto.skills || '').trim() || null,
 
-      cvUrl: cvUrl || null,
-      cvOriginalName: cvOriginalName || null,
+      website: this.normalizeWebsite(dto.website),
+
+      cvPublicId: cvPublicId || null,
+      cvUrl: null,
+      cvOriginalName: cvPublicId
+        ? String(cvOriginalName || 'CV.pdf').slice(0, 255)
+        : null,
 
       userId,
     });
 
     const saved = await this.jobRepository.save(post);
 
-    // New posts should appear in newly created discovery sessions.
     this.sessionCache.clear();
 
     return this.formatPost(saved, user);
@@ -387,9 +469,7 @@ const postType: JobPostType = rawPostType;
     page = Math.max(1, Number(page) || 1);
     limit = Math.min(30, Math.max(1, Number(limit) || 8));
 
-    if (!['all', 'job', 'talent'].includes(postType)) {
-      throw new BadRequestException('Invalid post type.');
-    }
+    const cleanType = this.normalizePostType(postType);
 
     if (!sessionId) {
       throw new BadRequestException(
@@ -399,7 +479,7 @@ const postType: JobPostType = rawPostType;
 
     const orderedIds = await this.getSessionPostIds(
       sessionId,
-      postType,
+      cleanType,
     );
 
     const start = (page - 1) * limit;
@@ -424,7 +504,6 @@ const postType: JobPostType = rawPostType;
       fetched.map(post => [Number(post.id), post]),
     );
 
-    // Preserve the session's chosen order after the database query.
     const orderedPosts = pageIds
       .map(id => postMap.get(Number(id)))
       .filter((post): post is Job => Boolean(post));
@@ -439,7 +518,7 @@ const postType: JobPostType = rawPostType;
   }
 
   // =====================================================
-  // GET CURRENT USER'S POSTS
+  // CURRENT USER'S POSTS
   // =====================================================
 
   async findMine(userId: number) {
@@ -472,7 +551,6 @@ const postType: JobPostType = rawPostType;
 
   async findOne(id: number) {
     const post = await this.getPostOrFail(id);
-
     return this.formatPost(post);
   }
 
@@ -482,12 +560,9 @@ const postType: JobPostType = rawPostType;
 
   async search(query: string, postType = 'all') {
     const cleanQuery = String(query || '').trim();
+    const cleanType = this.normalizePostType(postType);
 
     if (!cleanQuery) return [];
-
-    if (!['all', 'job', 'talent'].includes(postType)) {
-      throw new BadRequestException('Invalid post type.');
-    }
 
     const queryBuilder = this.jobRepository
       .createQueryBuilder('job')
@@ -503,9 +578,9 @@ const postType: JobPostType = rawPostType;
         { search: `%${cleanQuery}%` },
       );
 
-    if (postType !== 'all') {
+    if (cleanType !== 'all') {
       queryBuilder.andWhere('job.postType = :postType', {
-        postType,
+        postType: cleanType,
       });
     }
 
@@ -531,14 +606,15 @@ const postType: JobPostType = rawPostType;
 
     this.assertOwner(post, userId);
 
-    // Post type, video and CV are deliberately not changed here.
-    // This edit screen updates the post's text and contact details.
-
     if (dto.title !== undefined) {
       const title = String(dto.title || '').trim();
 
       if (!title) {
         throw new BadRequestException('Title cannot be empty.');
+      }
+
+      if (title.length > 180) {
+        throw new BadRequestException('Title is too long.');
       }
 
       post.title = title;
@@ -549,6 +625,10 @@ const postType: JobPostType = rawPostType;
 
       if (!description) {
         throw new BadRequestException('Description cannot be empty.');
+      }
+
+      if (description.length > 10000) {
+        throw new BadRequestException('Description is too long.');
       }
 
       post.description = description;
@@ -565,7 +645,8 @@ const postType: JobPostType = rawPostType;
     }
 
     if (dto.organization !== undefined) {
-      post.organization = String(dto.organization || '').trim() || null;
+      post.organization =
+        String(dto.organization || '').trim() || null;
     }
 
     if (dto.location !== undefined) {
@@ -583,6 +664,10 @@ const postType: JobPostType = rawPostType;
 
     if (dto.skills !== undefined) {
       post.skills = String(dto.skills || '').trim() || null;
+    }
+
+    if (dto.website !== undefined) {
+      post.website = this.normalizeWebsite(dto.website);
     }
 
     const saved = await this.jobRepository.save(post);
@@ -607,11 +692,12 @@ const postType: JobPostType = rawPostType;
 
     await this.jobRepository.delete(id);
 
-    // Remove deleted IDs from cached sessions.
     for (const [key, value] of this.sessionCache.entries()) {
       this.sessionCache.set(key, {
         ...value,
-        ids: value.ids.filter(postId => Number(postId) !== Number(id)),
+        ids: value.ids.filter(
+          postId => Number(postId) !== Number(id),
+        ),
       });
     }
 

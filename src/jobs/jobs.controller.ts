@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -14,15 +13,18 @@ import {
   BadRequestException,
   ParseIntPipe,
   Body,
+  StreamableFile,
+  NotFoundException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 
 import { AuthGuard } from '@nestjs/passport';
-
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 
 import { v2 as cloudinary } from 'cloudinary';
 import * as streamifier from 'streamifier';
+import { Readable } from 'stream';
 
 import { JobsService } from './jobs.service';
 import { CreateJobDto } from './dto/create-job.dto';
@@ -69,29 +71,18 @@ export class JobsController {
   }
 
   // =====================================================
-  // CLOUDINARY UPLOAD
+  // CLOUDINARY VIDEO UPLOAD
   // =====================================================
 
-  private async uploadToCloudinary(
+  private async uploadVideoToCloudinary(
     file: UploadedJobFile,
-    resourceType: 'video' | 'raw',
-    folder: string,
   ): Promise<string> {
-    const originalName = file.originalname
-      .replace(/[^a-zA-Z0-9._-]/g, '_')
-      .slice(0, 120);
-
-    const publicId = resourceType === 'raw'
-      ? `${Date.now()}_${originalName.replace(/\.pdf$/i, '')}`
-      : undefined;
-
     const result: any = await new Promise(
       (resolve, reject) => {
         const uploadStream = cloudinary.uploader.upload_stream(
           {
-            resource_type: resourceType,
-            folder,
-            ...(publicId ? { public_id: publicId } : {}),
+            resource_type: 'video',
+            folder: 'vindarr_jobs/videos',
           },
           (error, uploadedResult) => {
             if (error) {
@@ -109,14 +100,67 @@ export class JobsController {
     );
 
     if (!result?.secure_url) {
-      throw new BadRequestException('File upload failed.');
+      throw new InternalServerErrorException(
+        'The video upload could not be completed.',
+      );
     }
 
     return result.secure_url;
   }
 
   // =====================================================
+  // AUTHENTICATED CLOUDINARY CV UPLOAD
+  // =====================================================
+
+  private async uploadCvToCloudinary(
+    file: UploadedJobFile,
+  ): Promise<string> {
+    const originalName = file.originalname
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 100);
+
+    const publicId =
+      `cv_${Date.now()}_${Math.random().toString(36).slice(2, 12)}_${originalName.replace(/\.pdf$/i, '')}`;
+
+    const result: any = await new Promise(
+      (resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+          {
+            resource_type: 'raw',
+            type: 'authenticated',
+            access_mode: 'authenticated',
+            folder: 'vindarr_jobs/cvs',
+            public_id: publicId,
+            format: 'pdf',
+            overwrite: false,
+          },
+          (error, uploadedResult) => {
+            if (error) {
+              return reject(error);
+            }
+
+            resolve(uploadedResult);
+          },
+        );
+
+        streamifier
+          .createReadStream(file.buffer)
+          .pipe(uploadStream);
+      },
+    );
+
+    if (!result?.public_id) {
+      throw new InternalServerErrorException(
+        'The CV upload could not be completed.',
+      );
+    }
+
+    return result.public_id;
+  }
+
+  // =====================================================
   // CREATE JOB OR TALENT POST
+  // POST /jobs
   // =====================================================
 
   @Post()
@@ -134,35 +178,40 @@ export class JobsController {
           files: 2,
         },
         fileFilter: (_req, file, callback) => {
-          const isVideo = file.mimetype?.startsWith('video/');
-          const isPdf =
-            file.mimetype === 'application/pdf' ||
-            file.originalname?.toLowerCase().endsWith('.pdf');
+          if (file.fieldname === 'video') {
+            if (!file.mimetype?.startsWith('video/')) {
+              return callback(
+                new BadRequestException(
+                  'Only video files are accepted in the video field.',
+                ),
+                false,
+              );
+            }
 
-          if (file.fieldname === 'video' && !isVideo) {
-            return callback(
-              new BadRequestException(
-                'Only video files are accepted in the video field.',
-              ),
-              false,
-            );
+            return callback(null, true);
           }
 
-          if (file.fieldname === 'cv' && !isPdf) {
-            return callback(
-              new BadRequestException('CV must be a PDF document.'),
-              false,
-            );
+          if (file.fieldname === 'cv') {
+            const isPdf =
+              file.mimetype === 'application/pdf' ||
+              file.originalname?.toLowerCase().endsWith('.pdf');
+
+            if (!isPdf) {
+              return callback(
+                new BadRequestException(
+                  'CV must be a PDF document.',
+                ),
+                false,
+              );
+            }
+
+            return callback(null, true);
           }
 
-          if (!['video', 'cv'].includes(file.fieldname)) {
-            return callback(
-              new BadRequestException('Unexpected upload field.'),
-              false,
-            );
-          }
-
-          callback(null, true);
+          return callback(
+            new BadRequestException('Unexpected upload field.'),
+            false,
+          );
         },
       },
     ),
@@ -180,20 +229,44 @@ export class JobsController {
     }
 
     if (videoFile.size > MAX_VIDEO_SIZE) {
-      throw new BadRequestException('Video must not exceed 100 MB.');
+      throw new BadRequestException(
+        'Video must not exceed 100 MB.',
+      );
     }
 
     if (cvFile && cvFile.size > MAX_CV_SIZE) {
-      throw new BadRequestException('CV must not exceed 10 MB.');
+      throw new BadRequestException(
+        'CV must not exceed 10 MB.',
+      );
     }
 
-    if (dto.postType === 'talent' && !cvFile) {
+    if (cvFile) {
+      const pdfSignature = cvFile.buffer
+        .subarray(0, 5)
+        .toString('ascii');
+
+      if (pdfSignature !== '%PDF-') {
+        throw new BadRequestException(
+          'The uploaded CV is not a valid PDF file.',
+        );
+      }
+    }
+
+    const postType = String(dto.postType || '')
+      .trim()
+      .toLowerCase();
+
+    if (!['job', 'talent'].includes(postType)) {
+      throw new BadRequestException('Invalid post type.');
+    }
+
+    if (postType === 'talent' && !cvFile) {
       throw new BadRequestException(
         'Please attach your CV in PDF format.',
       );
     }
 
-    if (dto.postType === 'job' && cvFile) {
+    if (postType === 'job' && cvFile) {
       throw new BadRequestException(
         'A CV should only be attached to a talent post.',
       );
@@ -201,27 +274,21 @@ export class JobsController {
 
     const userId = this.getUserId(req);
 
-    const videoUrl = await this.uploadToCloudinary(
+    const videoUrl = await this.uploadVideoToCloudinary(
       videoFile,
-      'video',
-      'vindarr_jobs/videos',
     );
 
-    let cvUrl: string | null = null;
+    let cvPublicId: string | null = null;
 
     if (cvFile) {
-      cvUrl = await this.uploadToCloudinary(
-        cvFile,
-        'raw',
-        'vindarr_jobs/cvs',
-      );
+      cvPublicId = await this.uploadCvToCloudinary(cvFile);
     }
 
     return this.jobsService.create(
       dto,
       userId,
       videoUrl,
-      cvUrl,
+      cvPublicId,
       cvFile?.originalname || null,
     );
   }
@@ -270,6 +337,87 @@ export class JobsController {
       type,
       session,
     );
+  }
+
+  // =====================================================
+  // PROTECTED CV VIEWER
+  // GET /jobs/:id/cv
+  //
+  // The PDF is streamed through the authenticated API.
+  // The Cloudinary URL is never sent to the frontend.
+  // =====================================================
+
+  @Get(':id/cv')
+  @UseGuards(AuthGuard('jwt'))
+  async viewCv(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<StreamableFile> {
+    const cv = await this.jobsService.getCvForViewer(id);
+
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+
+    let privateUrl: string;
+
+    try {
+      privateUrl = cloudinary.utils.private_download_url(
+        cv.publicId,
+        'pdf',
+        {
+          resource_type: 'raw',
+          type: 'authenticated',
+          expires_at: expiresAt,
+        },
+      );
+    } catch {
+      throw new InternalServerErrorException(
+        'Unable to create a secure CV viewing link.',
+      );
+    }
+
+    let response: Response;
+
+    try {
+      response = await fetch(privateUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30000),
+      });
+    } catch {
+      throw new NotFoundException(
+        'The CV file could not be retrieved.',
+      );
+    }
+
+    if (!response.ok || !response.body) {
+      throw new NotFoundException(
+        'The CV file is unavailable.',
+      );
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+
+    if (
+      !contentType.toLowerCase().includes('application/pdf')
+    ) {
+      throw new BadRequestException(
+        'The stored CV is not a PDF document.',
+      );
+    }
+
+    const safeName = String(cv.originalName || 'vindarr-cv.pdf')
+      .replace(/[\r\n"]/g, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 150);
+
+    const stream = Readable.fromWeb(
+      response.body as any,
+    );
+
+    return new StreamableFile(stream, {
+      type: 'application/pdf',
+      disposition: `inline; filename="${safeName}"`,
+      length: Number(response.headers.get('content-length')) || undefined,
+    });
   }
 
   // =====================================================
